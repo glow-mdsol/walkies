@@ -210,6 +210,7 @@ def test_garmin_sync_activities(monkeypatch, tmp_path):
     class MockGarminSync:
         class ActivityDownloadFormat:
             FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
             
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email
@@ -357,6 +358,7 @@ def test_import_selected_garmin_activity(monkeypatch, tmp_path):
     class MockGarminImport:
         class ActivityDownloadFormat:
             FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
 
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email

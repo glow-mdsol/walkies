@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import logging
 import queue
 import threading
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
@@ -15,7 +17,23 @@ from typing import Callable
 from analytics import get_cached_analytics_row, refresh_walk_analytics_if_needed
 from telemetry.walk_parsers import _fit_file_identity, _fit_time_bounds
 
+from garminconnect import Garmin
+
+
 logger = logging.getLogger("walkies")
+
+
+def _extract_fit_bytes(raw_bytes: bytes) -> bytes:
+    """Extract .fit bytes from raw download payload, which may be a ZIP archive from Garmin Connect."""
+    if raw_bytes.startswith(b"PK\x03\x04") or zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for name in zf.namelist():
+                    if name.lower().endswith(".fit"):
+                        return zf.read(name)
+        except Exception as e:
+            logger.warning(f"Failed to extract zip file from Garmin download: {e}")
+    return raw_bytes
 
 
 class GarminAuthState:
@@ -122,8 +140,10 @@ def import_single_garmin_activity(
         if override_date and override_date.strip()
         else (start_time_str.split(" ")[0] if start_time_str else datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     )
-
-    fit_data = client.download_activity(activity_id, dl_fmt=client.ActivityDownloadFormat.FIT)
+    fmt_enum = getattr(client, "ActivityDownloadFormat", getattr(Garmin, "ActivityDownloadFormat", None))
+    dl_fmt = getattr(fmt_enum, "ORIGINAL", getattr(fmt_enum, "FIT", None)) if fmt_enum else None
+    fit_data = client.download_activity(activity_id, dl_fmt=dl_fmt) if dl_fmt is not None else client.download_activity(activity_id)
+    fit_data = _extract_fit_bytes(fit_data)
     fit_start_dt, fit_end_dt = fit_time_bounds_fn(fit_data)
     fit_identity = fit_file_identity_fn(fit_data)
 
