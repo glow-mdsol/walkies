@@ -23,6 +23,8 @@ walkies/
 │   ├── Dockerfile             # Container definition for backend
 │   ├── telemetry/             # Multi-provider activity & CGM/insulin normalizers & clients
 │   │   ├── common.py          # Canonical mmol/L <-> mg/dL conversion & UTC timestamp helpers
+│   │   ├── walk_parsers.py    # Binary FIT, GPX track, and walk-level CareLink CSV parsers
+│   │   ├── sync_service.py    # Garmin MFA auth state, walk import, and CGM walk overlay sync
 │   │   ├── garmin_epochs.py   # Garmin 15-min intraday epoch & daily summary fetcher/normalizer
 │   │   ├── carelink_normalizer.py # Medtronic CareLink 24h API & CSV normalizer
 │   │   ├── dexcom_client.py   # Dexcom Share cloud client (US/OUS) & Clarity CSV parser
@@ -31,7 +33,7 @@ walkies/
 │   │   ├── db.py              # SQLite/PostgreSQL database engine, migrations, system logs, settings
 │   │   ├── migrate.py         # UUID migration & DB schema upgrades
 │   │   ├── service.py         # Cache management & analytics recomputation orchestration
-│   │   └── models/            # Analytics computation models (daily_correlation, stress, risk, etc.)
+│   │   └── models/            # Analytics computation models (daily_correlation, weather_routes, walk_exercise)
 │   ├── sources_review/        # Academic literature review and research digest tools
 │   ├── data/                  # Local data storage (gitignored)
 │   │   └── {user_sub}/        # User-isolated data partition

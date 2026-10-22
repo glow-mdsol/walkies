@@ -1,0 +1,440 @@
+"""Synchronization orchestration helpers for Garmin Connect, CareLink, Dexcom, and CSV imports."""
+
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import queue
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+from analytics import get_cached_analytics_row, refresh_walk_analytics_if_needed
+from telemetry.walk_parsers import _fit_file_identity, _fit_time_bounds
+
+logger = logging.getLogger("walkies")
+
+
+class GarminAuthState:
+    def __init__(self):
+        self.mfa_code_queue = queue.Queue(maxsize=1)
+        self.mfa_requested = threading.Event()
+        self.mfa_received = threading.Event()
+        self.auth_completed = threading.Event()
+        self.error = None
+
+
+active_auth_attempts: dict[str, GarminAuthState] = {}
+
+
+def get_user_walk_windows_and_summaries(
+    walk_dirs: list[Path],
+    load_walk_meta_fn: Callable[[Path], dict],
+    fit_time_bounds_fn: Callable = _fit_time_bounds,
+) -> tuple[list[dict], dict[str, list[dict]]]:
+    """Build walk time windows (for 15-min epoch deduplication) and per-date linked walk summaries."""
+    walk_windows: list[dict] = []
+    linked_by_date: dict[str, list[dict]] = {}
+
+    for walk_dir in walk_dirs:
+        meta = load_walk_meta_fn(walk_dir)
+        walk_id = meta.get("id") or walk_dir.name
+        walk_date = meta.get("date") or walk_dir.parent.name
+        walk_name = meta.get("name") or "Walk"
+        start_iso = meta.get("start_time")
+
+        fit_files = list(walk_dir.glob("*.fit"))
+        start_dt = None
+        end_dt = None
+        if fit_files:
+            try:
+                start_dt, end_dt = fit_time_bounds_fn(fit_files[0].read_bytes())
+            except Exception:
+                start_dt, end_dt = None, None
+
+        if start_dt is None and start_iso:
+            try:
+                start_dt = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00"))
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                start_dt = None
+
+        cached = get_cached_analytics_row(walk_id)
+        metrics = (cached or {}).get("metrics") or {}
+        if end_dt is None and start_dt is not None:
+            dur_h = metrics.get("duration_h")
+            dur_s = float(dur_h) * 3600.0 if dur_h else 3600.0
+            end_dt = start_dt + timedelta(seconds=dur_s)
+
+        if start_dt and end_dt:
+            walk_windows.append({
+                "walk_id": walk_id,
+                "date": walk_date,
+                "start_utc": start_dt,
+                "end_utc": end_dt,
+            })
+
+        linked_by_date.setdefault(walk_date, []).append({
+            "id": walk_id,
+            "name": walk_name,
+            "start_time": start_dt.isoformat() if start_dt else start_iso,
+            "distance_km": metrics.get("distance_km"),
+            "tir_pct": metrics.get("tir_pct"),
+        })
+
+    return walk_windows, linked_by_date
+
+
+def import_single_garmin_activity(
+    client,
+    activity_id: str | int,
+    act_data: dict | None,
+    data_root: Path,
+    user_sub: str,
+    find_reusable_carelink_fn: Callable,
+    find_walk_dir_fn: Callable[[str], Path | None],
+    get_walk_analysis_data_fn: Callable,
+    fit_time_bounds_fn: Callable = _fit_time_bounds,
+    fit_file_identity_fn: Callable = _fit_file_identity,
+    refresh_walk_analytics_fn: Callable = refresh_walk_analytics_if_needed,
+    override_name: str | None = None,
+    override_date: str | None = None,
+    carelink_bytes: bytes | None = None,
+    carelink_filename: str | None = None,
+    gpx_bytes: bytes | None = None,
+    gpx_filename: str | None = None,
+) -> dict:
+    _ = user_sub
+    activity_id_str = str(activity_id)
+    if not act_data:
+        try:
+            act_data = client.get_activity(activity_id)
+        except Exception:
+            act_data = {}
+
+    start_time_str = act_data.get("startTimeLocal") or ""
+    act_date = (
+        override_date.strip()
+        if override_date and override_date.strip()
+        else (start_time_str.split(" ")[0] if start_time_str else datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    )
+
+    fit_data = client.download_activity(activity_id, dl_fmt=client.ActivityDownloadFormat.FIT)
+    fit_start_dt, fit_end_dt = fit_time_bounds_fn(fit_data)
+    fit_identity = fit_file_identity_fn(fit_data)
+
+    date_dir = data_root / act_date
+    date_dir.mkdir(exist_ok=True)
+    act_name = (
+        override_name.strip()
+        if override_name and override_name.strip()
+        else act_data.get("activityName", "Walk").strip()
+    )
+    walk_id = str(uuid.uuid4())
+    walk_dir = date_dir / walk_id
+    walk_dir.mkdir(exist_ok=False)
+
+    logger.info(f"Importing Garmin activity {activity_id_str} as Walk ID {walk_id} in {walk_dir}")
+    (walk_dir / f"activity_{activity_id_str}.fit").write_bytes(fit_data)
+
+    reused_carelink_from = None
+    carelink_start_time = None
+    carelink_end_time = None
+
+    if carelink_bytes and carelink_filename:
+        safe_carelink_name = Path(carelink_filename).name
+        if not safe_carelink_name.lower().endswith(".csv"):
+            safe_carelink_name += ".csv"
+        (walk_dir / safe_carelink_name).write_bytes(carelink_bytes)
+    else:
+        reused_carelink = find_reusable_carelink_fn(fit_start_dt, fit_end_dt, data_root=data_root)
+        if reused_carelink is not None:
+            reused_csv_path, reused_meta = reused_carelink
+            reused_carelink_from = reused_meta["id"]
+            carelink_start_time = reused_meta.get("carelink_start_time")
+            carelink_end_time = reused_meta.get("carelink_end_time")
+            (walk_dir / reused_csv_path.name).write_bytes(reused_csv_path.read_bytes())
+
+    if gpx_bytes and gpx_filename:
+        safe_gpx_name = Path(gpx_filename).name
+        if not safe_gpx_name.lower().endswith(".gpx"):
+            safe_gpx_name += ".gpx"
+        (walk_dir / safe_gpx_name).write_bytes(gpx_bytes)
+
+    meta = {
+        "id": walk_id,
+        "date": act_date,
+        "name": act_name,
+        "start_time": fit_start_dt.isoformat() if fit_start_dt is not None else None,
+        "fit_identity": fit_identity,
+        "garmin_activity_id": activity_id_str,
+        "rating": 3,
+    }
+    if reused_carelink_from is not None:
+        meta["carelink_reused_from"] = reused_carelink_from
+        meta["carelink_start_time"] = carelink_start_time
+        meta["carelink_end_time"] = carelink_end_time
+
+    (walk_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    refresh_walk_analytics_fn(
+        walk_id,
+        force=True,
+        find_walk_dir=find_walk_dir_fn,
+        get_walk_analysis_data=get_walk_analysis_data_fn,
+    )
+    return {"id": walk_id, "name": act_name, "date": act_date}
+
+
+def sync_glycemic_events_to_overlapping_walks(
+    walk_dirs: list[Path],
+    load_walk_meta_fn: Callable[[Path], dict],
+    find_walk_dir_fn: Callable[[str], Path | None],
+    get_walk_analysis_data_fn: Callable,
+    events: list[dict],
+    csv_filename: str = "carelink_sync.csv",
+    fit_time_bounds_fn: Callable = _fit_time_bounds,
+    refresh_walk_analytics_fn: Callable = refresh_walk_analytics_if_needed,
+) -> list[dict]:
+    """Write overlapping normalized glycemic_events into walk directories so individual walk charts update."""
+    if not events or not walk_dirs:
+        return []
+
+    parsed_events: list[tuple[datetime, dict]] = []
+    for ev in events:
+        try:
+            dt = datetime.fromisoformat(str(ev["timestamp_utc"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            parsed_events.append((dt, ev))
+        except Exception:
+            continue
+
+    if not parsed_events:
+        return []
+
+    walks_updated: list[dict] = []
+    headers = [
+        "Index",
+        "Date",
+        "Time",
+        "Sensor Glucose (mmol/L)",
+        "Basal Rate (U/h)",
+        "Bolus Volume Delivered (U)",
+        "Suspend",
+        "Auto Mode",
+    ]
+
+    for walk_dir in walk_dirs:
+        meta = load_walk_meta_fn(walk_dir)
+        start_time_iso = meta.get("start_time")
+        if not start_time_iso:
+            continue
+        try:
+            walk_start = datetime.fromisoformat(str(start_time_iso).replace("Z", "+00:00"))
+            if walk_start.tzinfo is None:
+                walk_start = walk_start.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+
+        fit_files = list(walk_dir.glob("*.fit"))
+        if not fit_files:
+            walk_end = walk_start + timedelta(hours=1)
+        else:
+            try:
+                fit_start, fit_end = fit_time_bounds_fn(fit_files[0].read_bytes())
+            except Exception:
+                fit_start, fit_end = None, None
+            walk_start = fit_start if fit_start is not None else walk_start
+            walk_end = fit_end if fit_end is not None else (walk_start + timedelta(hours=1))
+
+        pad_start = walk_start - timedelta(minutes=30)
+        pad_end = walk_end + timedelta(minutes=60)
+
+        window_events = [(dt, ev) for dt, ev in parsed_events if pad_start <= dt <= pad_end]
+        if not window_events:
+            continue
+
+        window_events.sort(key=lambda pair: pair[0])
+        csv_path = walk_dir / csv_filename
+        with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            for idx, (dt, ev) in enumerate(window_events, start=1):
+                ev_type = ev.get("event_type")
+                writer.writerow([
+                    idx,
+                    dt.strftime("%Y/%m/%d"),
+                    dt.strftime("%H:%M:%S"),
+                    ev.get("bg_mmol") if ev_type == "cgm" and ev.get("bg_mmol") is not None else "",
+                    ev.get("basal_rate_u_hr") if ev_type == "basal" and ev.get("basal_rate_u_hr") is not None else "",
+                    ev.get("bolus_units") if ev_type == "bolus" and ev.get("bolus_units") is not None else "",
+                    ev.get("pump_state") if ev_type == "pump_state" and ev.get("pump_state") else "",
+                    "",
+                ])
+
+        meta["carelink_reused_from"] = None
+        meta["carelink_start_time"] = walk_start.isoformat()
+        meta["carelink_end_time"] = walk_end.isoformat()
+        (walk_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+        refresh_walk_analytics_fn(
+            meta["id"],
+            force=True,
+            find_walk_dir=find_walk_dir_fn,
+            get_walk_analysis_data=get_walk_analysis_data_fn,
+        )
+        walks_updated.append({"id": meta["id"], "name": meta.get("name"), "date": meta.get("date")})
+
+    return walks_updated
+
+
+def sync_carelink_raw_to_overlapping_walks(
+    walk_dirs: list[Path],
+    load_walk_meta_fn: Callable[[Path], dict],
+    find_walk_dir_fn: Callable[[str], Path | None],
+    get_walk_analysis_data_fn: Callable,
+    sgs: list[dict],
+    markers: list[dict],
+    fit_time_bounds_fn: Callable = _fit_time_bounds,
+    refresh_walk_analytics_fn: Callable = refresh_walk_analytics_if_needed,
+) -> list[dict]:
+    """Write CareLink raw SG and marker arrays into overlapping walk directories."""
+    walks_updated: list[dict] = []
+    for walk_dir in walk_dirs:
+        meta = load_walk_meta_fn(walk_dir)
+        start_time_iso = meta.get("start_time")
+        if not start_time_iso:
+            continue
+        try:
+            walk_start = datetime.fromisoformat(start_time_iso)
+        except ValueError:
+            continue
+
+        fit_files = list(walk_dir.glob("activity_*.fit"))
+        if not fit_files:
+            walk_end = walk_start + timedelta(hours=1)
+        else:
+            fit_path = fit_files[0]
+            fit_start, fit_end = fit_time_bounds_fn(fit_path.read_bytes())
+            walk_start = fit_start if fit_start is not None else walk_start
+            walk_end = fit_end if fit_end is not None else (walk_start + timedelta(hours=1))
+
+        pad_start = walk_start - timedelta(minutes=30)
+        pad_end = walk_end + timedelta(minutes=60)
+
+        walk_sgs = []
+        for sg in sgs:
+            ts_str = sg.get("timestamp")
+            if not ts_str:
+                continue
+            try:
+                sg_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if pad_start <= sg_ts <= pad_end:
+                walk_sgs.append((sg_ts, sg))
+
+        if not walk_sgs:
+            continue
+
+        walk_markers = []
+        for marker in markers:
+            ts_str = marker.get("timestamp")
+            if not ts_str:
+                continue
+            try:
+                m_ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if pad_start <= m_ts <= pad_end:
+                walk_markers.append((m_ts, marker))
+
+        csv_rows = []
+        for idx, (sg_ts, sg) in enumerate(walk_sgs):
+            val_mgdl = sg.get("sg")
+            if val_mgdl is None or val_mgdl <= 0:
+                continue
+            val_mmol = round(val_mgdl * 0.0555, 2)
+            date_str = sg_ts.strftime("%Y/%m/%d")
+            time_str = sg_ts.strftime("%H:%M:%S")
+            csv_rows.append({
+                "Index": idx + 1,
+                "Date": date_str,
+                "Time": time_str,
+                "Sensor Glucose (mmol/L)": val_mmol,
+                "Basal Rate (U/h)": "",
+                "Bolus Volume Delivered (U)": "",
+                "Suspend": "",
+                "Auto Mode": "",
+            })
+
+        for (m_ts, marker) in walk_markers:
+            if marker.get("type") == "INSULIN":
+                amount = marker.get("amount")
+                if amount is not None and amount > 0:
+                    date_str = m_ts.strftime("%Y/%m/%d")
+                    time_str = m_ts.strftime("%H:%M:%S")
+                    csv_rows.append({
+                        "Index": len(csv_rows) + 1,
+                        "Date": date_str,
+                        "Time": time_str,
+                        "Sensor Glucose (mmol/L)": "",
+                        "Basal Rate (U/h)": "",
+                        "Bolus Volume Delivered (U)": amount,
+                        "Suspend": "",
+                        "Auto Mode": "",
+                    })
+
+        def parse_row_ts(r):
+            return datetime.strptime(f"{r['Date']} {r['Time']}", "%Y/%m/%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+        csv_rows.sort(key=parse_row_ts)
+
+        csv_path = walk_dir / "carelink_sync.csv"
+        headers = [
+            "Index",
+            "Date",
+            "Time",
+            "Sensor Glucose (mmol/L)",
+            "Basal Rate (U/h)",
+            "Bolus Volume Delivered (U)",
+            "Suspend",
+            "Auto Mode",
+        ]
+
+        logger.info(f"Writing {len(csv_rows)} synchronized CareLink records to {csv_path} for Walk ID: {meta['id']}")
+        with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            for idx, r in enumerate(csv_rows):
+                writer.writerow([
+                    idx + 1,
+                    r["Date"],
+                    r["Time"],
+                    r["Sensor Glucose (mmol/L)"],
+                    r["Basal Rate (U/h)"],
+                    r["Bolus Volume Delivered (U)"],
+                    r["Suspend"],
+                    r["Auto Mode"],
+                ])
+
+        meta["carelink_reused_from"] = None
+        meta["carelink_start_time"] = walk_start.isoformat()
+        meta["carelink_end_time"] = walk_end.isoformat()
+        (walk_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+        logger.info(f"Refreshing analytics overlay for synced Walk ID: {meta['id']}")
+        refresh_walk_analytics_fn(
+            meta["id"],
+            force=True,
+            find_walk_dir=find_walk_dir_fn,
+            get_walk_analysis_data=get_walk_analysis_data_fn,
+        )
+        walks_updated.append({"id": meta["id"], "name": meta.get("name"), "date": meta.get("date")})
+
+    return walks_updated

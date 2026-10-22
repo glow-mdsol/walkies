@@ -33,6 +33,8 @@ walkies/
 │   ├── telemetry/                   # Multi-provider activity & CGM/insulin normalizers and clients
 │   │   ├── __init__.py              # Public exports for telemetry ingestion & unit conversion
 │   │   ├── common.py                # Canonical mmol/L <-> mg/dL conversion & UTC timestamp helpers
+│   │   ├── walk_parsers.py          # Binary FIT, GPX track, and walk-level CareLink CSV parsers
+│   │   ├── sync_service.py          # Garmin MFA auth state, walk import, and CGM walk overlay sync
 │   │   ├── garmin_epochs.py         # Garmin 15-min intraday epoch & daily wellness fetcher/normalizer
 │   │   ├── carelink_normalizer.py   # Medtronic CareLink 24h API & CSV normalizer
 │   │   ├── dexcom_client.py         # Dexcom Share cloud client (US/OUS) & Dexcom Clarity CSV parser
@@ -42,7 +44,10 @@ walkies/
 │   │   ├── db.py                    # SQLite/PostgreSQL database engine, migrations, system logs, settings
 │   │   ├── migrate.py               # UUID migration & DB schema upgrades
 │   │   ├── service.py               # Cache management & analytics recomputation orchestration
-│   │   └── models/                  # Analytics computation modules (daily_correlation, stress, risk, etc.)
+│   │   └── models/                  # Analytics computation modules
+│   │       ├── daily_correlation.py # 24h & multi-day epochal step & CGM correlation engine
+│   │       ├── weather_routes.py    # Open-Meteo weather effort & GPS route fingerprinting/clustering
+│   │       └── walk_exercise.py     # Walk-level glucose phases, HR decoupling, IOB & exercise risk
 │   ├── sources_review/              # Research & PubMed literature digest tools
 │   │   ├── literature.py            # Academic literature parsing and DOI resolver
 │   │   └── sources_review.py        # Scientific literature reviewer CLI & digest builder

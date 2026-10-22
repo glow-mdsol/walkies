@@ -1,14 +1,3 @@
-<!--
-Sync Impact Report
-- Version change: 1.2.0 → 1.3.0
-- Modified principles:
-  - V. Discrete Scope & Branch Discipline → V. Discrete Scope, Branch & Pull Request Discipline (NON-NEGOTIABLE)
-- Modified sections:
-  - Development Workflow & Quality Gates (added mandatory Pull Request Gate prohibiting direct commits or local fast-forward merges into `main` for feature updates)
-- Added sections: None
-- Removed sections: None
-- Follow-up TODOs: None
--->
 # Walkies Constitution
 
 ## Core Principles
