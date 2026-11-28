@@ -84,15 +84,17 @@ walkies/
 | GET | `/api/daily/share-links` | List active share links for daily/range summaries |
 | DELETE | `/api/share-links/{token}` | Revoke a public share link |
 | GET | `/api/shared/{token}/analysis` | Public read-only analysis endpoint for walk, daily, or range share links |
-| GET/POST | `/api/user/settings` | Get/update user diabetic regimen, glucose unit (`mmol/L`/`mg/dL`), and thresholds |
+| GET/POST | `/api/user/settings` | Get/update user diabetic regimen, glucose unit (`mmol/L`/`mg/dL`), thresholds, `auto_fetch_garmin`, `max_auto_fetch_days`, and read-only `is_admin` role |
 | POST | `/api/garmin/login` | Authenticate Garmin Connect (supports 2FA / MFA verification) |
 | POST | `/api/garmin/sync` | Sync walking FIT files and 15-min intraday epochs from Garmin Connect (7-day default or up to 30-day custom range) |
+| POST | `/api/garmin/auto-fetch` | On-demand selective historical Garmin epoch + walk fetch with negative caching (`provider_sync_coverage`), in-flight deduplication, and 401/429 cooldown guardrails |
+| GET | `/api/garmin/coverage` | Inspect `provider_sync_coverage` status and missing dates for a date range |
 | POST | `/api/carelink/upload-token` | Upload CareLink authentication token file |
 | POST | `/api/carelink/sync` | Sync 24h CGM and pump events from CareLink into `glycemic_events` and walks |
 | POST | `/api/dexcom/login` | Authenticate Dexcom Share (`us` or `ous` region) |
 | POST | `/api/dexcom/sync` | Sync CGM readings from Dexcom Share (7-day default or up to 30-day range) |
 | POST | `/api/telemetry/import` | Upload & auto-detect Medtronic CareLink, Dexcom Clarity, or Tandem t:connect CSV |
-| GET/DELETE | `/api/system/logs` | Query or clear diagnostic and application event logs |
+| GET/POST | `/api/system/logs` & `/api/system/logs/clear` | Role-scoped diagnostic logs (strict `user_sub` isolation for standard users; cross-user `target_user_sub`/`all_users` and audit events for `is_admin` users; `WALKIES_DEV_ADMIN=1` in dev mode) |
 
 ### File Storage & Isolation
 - User-isolated storage: `backend/data/{user_sub}/{YYYY-MM-DD}/{walk_id}/`.

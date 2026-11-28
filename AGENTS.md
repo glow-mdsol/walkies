@@ -61,12 +61,14 @@ walkies/
 │       ├── test_carelink_sync.py
 │       ├── test_daily_correlation.py
 │       ├── test_exercise_risk.py
+│       ├── test_garmin_auto_fetch.py
 │       ├── test_garmin_sync.py
 │       ├── test_glucose_units_settings.py
 │       ├── test_logging.py
 │       ├── test_multi_provider_ingest.py
 │       ├── test_rate_walk.py
 │       ├── test_rename_walk.py
+│       ├── test_scoped_system_logs.py
 │       ├── test_settings.py
 │       ├── test_sources_review.py
 │       └── test_walk_uuid_migration.py
@@ -167,8 +169,17 @@ If `task` is installed:
 - Tokens can be revoked by the owner at any time.
 
 ### 4. Logging & Diagnostics
-- Application events, sync results, and errors are captured via `WalkiesDBLogHandler` and stored in the database (`system_logs` table).
-- The frontend exposes a dedicated **System Logs** dashboard to view, filter, and clear diagnostic events.
+- Application events, sync results, and errors are captured via `WalkiesDBLogHandler` (with `logger.setLevel(LOG_LEVEL)` on `"walkies"`) and stored in the database (`system_logs` table).
+- **Role-Based Log Isolation (`003-scoped-system-logs`)**:
+  - `user_settings.is_admin` (`0` default, `1` admin; non-admin callers cannot self-promote via API) governs log access. In dev mode (`WALKIES_DEV_BYPASS_AUTH=1`), set `WALKIES_DEV_ADMIN=1` to test administrator views.
+  - Standard users strictly query/clear only their own logs (`user_sub = ?`; `user_sub IS NULL` platform logs are admin-only). Always pass `extra={"user_sub": user_sub}` (or include `user sub: {user_sub}`) on user-triggered logger calls so entries remain visible to the owning user.
+  - Administrators can view/clear all logs, filter by `target_user_sub` (including `"system"` for `user_sub IS NULL`), and cross-user admin queries/clears emit audit events.
+- The frontend exposes a role-aware **System Logs** dashboard (`My Diagnostic Logs` vs. `Admin Diagnostic Console`).
+
+### 5. On-Demand Historical Garmin Auto-Fetch (`002-auto-fetch-garmin-history`)
+- `GET /api/daily/{date}/analysis` and `GET /api/daily/range` return `garmin_sync_status` (`connected`, `auto_fetch_enabled`, `missing_dates`, `in_progress_dates`).
+- `POST /api/garmin/auto-fetch` and `GET /api/garmin/coverage` use `provider_sync_coverage` for negative caching (`synced`, `empty`, `error`, `unavailable`), per-date `InFlightFetchGuard` deduplication, configurable `auto_fetch_garmin` / `max_auto_fetch_days` (1–90, default 30), and 5-minute cooldown backoff on `401`/`429`/transient errors (never negative-caching errors as `"empty"`).
+- Always use relative dates (`datetime.now(timezone.utc).date() - timedelta(...)`) in tests that exercise lookback windows.
 
 ---
 
