@@ -19,7 +19,12 @@ os.environ['WALKIES_DEV_BYPASS_AUTH'] = '1'
 from fastapi.testclient import TestClient
 import main
 from main import app, _require_user, _user_data_dir, active_auth_attempts, GarminAuthState
-from analytics.db import init_analytics_db, get_user_settings, upsert_user_settings
+from analytics.db import (
+    init_analytics_db,
+    get_user_settings,
+    upsert_user_settings,
+    upsert_glycemic_events,
+)
 
 @pytest.fixture(autouse=True)
 def setup_test_db():
@@ -406,4 +411,212 @@ def test_import_selected_garmin_activity(monkeypatch, tmp_path):
     meta = json.loads((walk_dir / "meta.json").read_text(encoding="utf-8"))
     assert meta["name"] == "My Custom Walk Name"
     assert meta["garmin_activity_id"] == "444555666"
+
+
+def test_garmin_import_aligns_cgm_from_database(monkeypatch, tmp_path):
+    client = TestClient(app)
+    user_sub = "import-cgm-user"
+
+    app.dependency_overrides[_require_user] = lambda: {
+        "sub": user_sub,
+        "email": "import-cgm@local",
+        "name": "Import CGM User"
+    }
+
+    main.DATA_DIR = tmp_path
+    upsert_user_settings(user_sub, {"garmin_email": "cgm-import@garmin.com"})
+
+    # 1. Pre-populate glycemic_events in database
+    cgm_events = [
+        {
+            "user_sub": user_sub,
+            "timestamp_utc": "2026-08-25T09:15:00Z",
+            "event_type": "cgm",
+            "local_date": "2026-08-25",
+            "tz_offset_mins": 0,
+            "bg_mmol": 6.8,
+            "trend_arrow": "Flat",
+            "source_provider": "dexcom",
+            "ingested_at": "2026-08-25T12:00:00Z",
+        },
+        {
+            "user_sub": user_sub,
+            "timestamp_utc": "2026-08-25T09:45:00Z",
+            "event_type": "cgm",
+            "local_date": "2026-08-25",
+            "tz_offset_mins": 0,
+            "bg_mmol": 6.2,
+            "trend_arrow": "FortyFiveDown",
+            "source_provider": "dexcom",
+            "ingested_at": "2026-08-25T12:00:00Z",
+        },
+        {
+            "user_sub": user_sub,
+            "timestamp_utc": "2026-08-25T10:15:00Z",
+            "event_type": "cgm",
+            "local_date": "2026-08-25",
+            "tz_offset_mins": 0,
+            "bg_mmol": 5.5,
+            "trend_arrow": "Flat",
+            "source_provider": "dexcom",
+            "ingested_at": "2026-08-25T12:00:00Z",
+        },
+    ]
+    upsert_glycemic_events(user_sub, cgm_events)
+
+    class MockGarminImportCGM:
+        class ActivityDownloadFormat:
+            FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
+
+        def __init__(self, email, password=None, *args, **kwargs):
+            self.email = email
+
+        def login(self, *args, **kwargs):
+            pass
+
+        def download_activity(self, activity_id, dl_fmt):
+            return b"dummy_fit_bytes"
+
+    import sys
+    import types
+    garmin_module = types.ModuleType("garminconnect")
+    garmin_module.Garmin = MockGarminImportCGM
+    sys.modules["garminconnect"] = garmin_module
+
+    monkeypatch.setattr(main, "_fit_time_bounds", lambda data: (
+        datetime(2026, 8, 25, 9, 30, 0, tzinfo=timezone.utc),
+        datetime(2026, 8, 25, 10, 40, 0, tzinfo=timezone.utc)
+    ))
+    monkeypatch.setattr(main, "_fit_file_identity", lambda data: "mock-fit-identity-cgm-import")
+    monkeypatch.setattr(main, "refresh_walk_analytics_if_needed", lambda *args, **kwargs: None)
+
+    res = client.post(
+        "/api/garmin/activities/import",
+        data={
+            "activity_id": "888999111",
+            "name": "Walk With CGM",
+            "date": "2026-08-25",
+        }
+    )
+    assert res.status_code == 200
+    res_data = res.json()
+    assert res_data["status"] == "ok"
+
+    user_dir = _user_data_dir(user_sub)
+    walk_id = res_data["walk"]["id"]
+    walk_dir = user_dir / "2026-08-25" / walk_id
+    assert walk_dir.exists()
+    assert (walk_dir / "cgm_sync.csv").exists()
+
+    csv_content = (walk_dir / "cgm_sync.csv").read_text(encoding="utf-8-sig")
+    assert "Sensor Glucose (mmol/L)" in csv_content
+    assert "6.8" in csv_content
+    assert "6.2" in csv_content
+    assert "5.5" in csv_content
+
+    meta = json.loads((walk_dir / "meta.json").read_text(encoding="utf-8"))
+    assert meta["cgm_source"] == "database"
+    assert meta["carelink_start_time"] == "2026-08-25T09:30:00+00:00"
+    assert meta["carelink_end_time"] == "2026-08-25T10:40:00+00:00"
+
+
+def test_garmin_sync_backfills_cgm_for_existing_walk(monkeypatch, tmp_path):
+    client = TestClient(app)
+    user_sub = "backfill-cgm-user"
+
+    app.dependency_overrides[_require_user] = lambda: {
+        "sub": user_sub,
+        "email": "backfill-cgm@local",
+        "name": "Backfill CGM User"
+    }
+
+    main.DATA_DIR = tmp_path
+    upsert_user_settings(user_sub, {"garmin_email": "backfill@garmin.com"})
+
+    # 1. Create an existing walk without CSV (previously imported without CGM)
+    user_dir = _user_data_dir(user_sub)
+    date_dir = user_dir / "2026-08-23"
+    date_dir.mkdir(parents=True)
+    walk_id = str(uuid.uuid4())
+    walk_dir = date_dir / walk_id
+    walk_dir.mkdir()
+
+    (walk_dir / "activity_777111222.fit").write_bytes(b"fit_bytes")
+    meta = {
+        "id": walk_id,
+        "date": "2026-08-23",
+        "name": "Pre-existing Walk",
+        "start_time": "2026-08-23T10:15:30Z",
+        "garmin_activity_id": "777111222",
+    }
+    (walk_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    # 2. Add aligning CGM data in DB
+    cgm_events = [
+        {
+            "user_sub": user_sub,
+            "timestamp_utc": "2026-08-23T10:30:00Z",
+            "event_type": "cgm",
+            "local_date": "2026-08-23",
+            "tz_offset_mins": 0,
+            "bg_mmol": 7.1,
+            "trend_arrow": "Flat",
+            "source_provider": "carelink",
+            "ingested_at": "2026-08-23T12:00:00Z",
+        }
+    ]
+    upsert_glycemic_events(user_sub, cgm_events)
+
+    # 3. Mock Garmin client activities
+    class MockGarminBackfill:
+        class ActivityDownloadFormat:
+            FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
+
+        def __init__(self, email, password=None, *args, **kwargs):
+            self.email = email
+
+        def login(self, *args, **kwargs):
+            pass
+
+        def get_activities(self, start, count):
+            return [
+                {
+                    "activityId": "777111222",
+                    "activityName": "Pre-existing Walk",
+                    "activityType": {"typeKey": "walking"},
+                    "startTimeLocal": "2026-08-23 10:15:30",
+                    "startTimeGMT": "2026-08-23T10:15:30Z",
+                }
+            ]
+
+        def download_activity(self, activity_id, dl_fmt):
+            return b"fit_bytes"
+
+    import sys
+    import types
+    garmin_module = types.ModuleType("garminconnect")
+    garmin_module.Garmin = MockGarminBackfill
+    sys.modules["garminconnect"] = garmin_module
+
+    monkeypatch.setattr(main, "_fit_time_bounds", lambda data: (
+        datetime(2026, 8, 23, 10, 15, 30, tzinfo=timezone.utc),
+        datetime(2026, 8, 23, 11, 15, 30, tzinfo=timezone.utc)
+    ))
+    monkeypatch.setattr(main, "_fit_file_identity", lambda data: "mock-fit-identity-backfill")
+
+    # Trigger sync
+    response = client.post("/api/garmin/sync")
+    assert response.status_code == 200
+    res_data = response.json()
+    assert res_data["status"] == "ok"
+    assert len(res_data["imported"]) == 1
+    assert res_data["imported"][0]["cgm_updated"] is True
+
+    # Verify cgm_sync.csv now exists in walk_dir
+    assert (walk_dir / "cgm_sync.csv").exists()
+    csv_content = (walk_dir / "cgm_sync.csv").read_text(encoding="utf-8-sig")
+    assert "7.1" in csv_content
+
 

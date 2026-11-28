@@ -32,6 +32,9 @@ export const DEFAULT_USER_SETTINGS = {
   carelink_email: null,
   dexcom_username: null,
   dexcom_region: 'ous',
+  auto_fetch_garmin: true,
+  max_auto_fetch_days: 30,
+  is_admin: false,
 }
 
 export const INSULIN_TEMPLATES = [
@@ -151,7 +154,7 @@ function FieldRow({ label, hint, children }) {
   )
 }
 
-export default function UserSettings({ userSettings, onSave, isRegistration, onBack, onDeleteAccount, apiFetch }) {
+export default function UserSettings({ userSettings, onSave, isRegistration, onBack, onDeleteAccount, apiFetch, initialTab = 'clinical' }) {
   const [form, setForm] = useState(() => {
     if (userSettings && userSettings.updated_at) {
       let userType = userSettings.user_type
@@ -183,6 +186,9 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
         carelink_email: userSettings.carelink_email || null,
         dexcom_username: userSettings.dexcom_username || null,
         dexcom_region: userSettings.dexcom_region || 'ous',
+        auto_fetch_garmin: userSettings.auto_fetch_garmin !== undefined ? Boolean(userSettings.auto_fetch_garmin) : DEFAULT_USER_SETTINGS.auto_fetch_garmin,
+        max_auto_fetch_days: userSettings.max_auto_fetch_days !== undefined ? Number(userSettings.max_auto_fetch_days) : DEFAULT_USER_SETTINGS.max_auto_fetch_days,
+        is_admin: Boolean(userSettings.is_admin),
       }
     }
     return { ...DEFAULT_USER_SETTINGS }
@@ -194,7 +200,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
 
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [deleteError, setDeleteError] = useState(null)
-  const [activeTab, setActiveTab] = useState('clinical')
+  const [activeTab, setActiveTab] = useState(initialTab)
 
   const handleDeleteAccount = async () => {
     if (!window.confirm("Are you sure you want to permanently delete your account and all walk telemetry data? This action is irreversible.")) {
@@ -473,6 +479,47 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       <div className="card insulin-setup-card">
         {activeTab === 'clinical' && (
           <>
+        <FieldRow label="Account Access Role" hint="Platform diagnostic access level and permissions">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', paddingTop: '0.2rem' }}>
+            {form.is_admin ? (
+              <span style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '9999px',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                background: '#e0f2fe',
+                color: '#0369a1',
+                border: '1px solid #bae6fd',
+              }}>
+                🛡️ Administrator
+              </span>
+            ) : (
+              <span style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '9999px',
+                fontSize: '0.85rem',
+                fontWeight: 500,
+                background: '#f1f5f9',
+                color: '#475569',
+                border: '1px solid #e2e8f0',
+              }}>
+                👤 Standard User
+              </span>
+            )}
+            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              {form.is_admin
+                ? 'Full cross-tenant diagnostic console and platform maintenance privileges'
+                : 'Diagnostic logs are strictly isolated to your account'}
+            </span>
+          </div>
+        </FieldRow>
+
         <FieldRow label="User Profile & Therapy Regimen" hint="Select your diabetic or metabolic regimen">
           <select
             className="setup-text-input"
@@ -949,6 +996,54 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
                 )}
               </div>
             )}
+
+            <div style={{ marginTop: '1.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border)' }}>
+              <h4 style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '0.75rem' }}>Auto-Fetch Automation</h4>
+              <p className="hint" style={{ marginBottom: '1rem' }}>
+                Automatically retrieve missing historical 15-minute epochs and workouts when browsing dates in the daily timeline.
+              </p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '480px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.auto_fetch_garmin)}
+                    onChange={(e) => updateRoot('auto_fetch_garmin', e.target.checked)}
+                    style={{ width: '1.1rem', height: '1.1rem', cursor: 'pointer' }}
+                  />
+                  <span>Auto-fetch historical Garmin data on view</span>
+                </label>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                  <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                    Maximum Lookback Window (days)
+                  </label>
+                  <input
+                    type="number"
+                    className="setup-text-input"
+                    min={1}
+                    max={90}
+                    value={form.max_auto_fetch_days || 30}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10)
+                      updateRoot('max_auto_fetch_days', isNaN(v) ? 30 : Math.min(Math.max(1, v), 90))
+                    }}
+                    style={{ maxWidth: '120px' }}
+                  />
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Historical auto-fetch queries are clamped to at most {form.max_auto_fetch_days || 30} days (1–90).
+                  </span>
+                </div>
+
+                <div style={{ marginTop: '0.5rem' }}>
+                  <button className="btn-primary" type="button" onClick={handleSave} disabled={saving} style={{ padding: '0.5rem 1.2rem' }}>
+                    {saving ? 'Saving...' : 'Save Garmin Settings'}
+                  </button>
+                  {saved && <span className="msg-ok" style={{ marginLeft: '1rem' }}>Settings saved.</span>}
+                  {error && <span className="msg-error" style={{ marginLeft: '1rem', color: '#be2f2f' }}>{error}</span>}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1027,7 +1122,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
 
         {activeTab === 'logs' && (
           <div style={{ padding: '0.25rem 0' }}>
-            <SystemLogsSection apiFetch={apiFetch} />
+            <SystemLogsSection apiFetch={apiFetch} isAdmin={Boolean(form.is_admin)} />
           </div>
         )}
       </div>

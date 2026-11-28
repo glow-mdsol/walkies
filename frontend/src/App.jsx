@@ -29,6 +29,7 @@ export default function App() {
   const [userProfile, setUserProfile] = useState(() => parseJwtPayload(window.localStorage.getItem(AUTH_TOKEN_KEY) || ''))
   const [selectedWalkId, setSelectedWalkId] = useState(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsTab, setSettingsTab] = useState('clinical')
   const [showRouteCompare, setShowRouteCompare] = useState(false)
   const [userSettings, setUserSettings] = useState(null)
   const [homeTab, setHomeTab] = useState('walks')
@@ -295,7 +296,13 @@ export default function App() {
             <button className="btn-header-action" onClick={() => setShowRouteCompare(true)}>
               Routes
             </button>
-            <button className="btn-header-action" onClick={() => setShowSettings(true)}>
+            <button
+              className="btn-header-action"
+              onClick={() => {
+                setSettingsTab('clinical')
+                setShowSettings(true)
+              }}
+            >
               ⚙ Settings
             </button>
             <button className="btn-header-action" onClick={handleLogout}>
@@ -414,6 +421,7 @@ export default function App() {
             userSettings={userSettings}
             onSave={handleSaveSettings}
             isRegistration={false}
+            initialTab={settingsTab}
             onBack={() => setShowSettings(false)}
             onDeleteAccount={handleDeleteAccount}
             apiFetch={apiFetch}
@@ -534,6 +542,10 @@ export default function App() {
                 apiFetch={apiFetch}
                 userSettings={userSettings}
                 onSelectWalk={setSelectedWalkId}
+                onOpenSettings={(tab) => {
+                  setSettingsTab(tab || 'clinical')
+                  setShowSettings(true)
+                }}
               />
             ) : (
               <UploadForm

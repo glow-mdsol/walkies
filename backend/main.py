@@ -58,9 +58,13 @@ from analytics import (
     upsert_glycemic_events,
     get_glycemic_events_for_date,
     get_glycemic_events_for_window,
+    get_provider_coverage,
+    upsert_provider_coverage,
+    get_missing_coverage_dates,
 )
 from telemetry.garmin_epochs import (
     fetch_garmin_epochs_for_dates,
+    fetch_garmin_epochs_with_coverage,
     resolve_sync_date_range,
 )
 from telemetry.carelink_normalizer import (
@@ -92,6 +96,7 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("walkies")
+logger.setLevel(LOG_LEVEL)
 db_log_handler = WalkiesDBLogHandler()
 db_log_handler.setLevel(LOG_LEVEL)
 logger.addHandler(db_log_handler)
@@ -137,12 +142,23 @@ def _auth_error(detail: str = "Authentication required") -> HTTPException:
     return HTTPException(status_code=401, detail=detail)
 
 
+def _is_admin_user(user: dict) -> bool:
+    if "is_admin" in user:
+        return bool(user["is_admin"])
+    if DEV_BYPASS_AUTH and os.getenv("WALKIES_DEV_ADMIN", "0").lower() in ("1", "true", "yes"):
+        return True
+    settings = get_user_settings(user.get("sub", ""))
+    return bool(settings.get("is_admin")) if settings else False
+
+
 def _require_user(credentials: HTTPAuthorizationCredentials = Depends(AUTH_SCHEME)) -> dict:
     if DEV_BYPASS_AUTH:
+        is_dev_admin = os.getenv("WALKIES_DEV_ADMIN", "0").lower() in ("1", "true", "yes")
         return {
             "sub": "dev-user",
             "email": "dev-user@local",
             "name": "Dev User",
+            "is_admin": is_dev_admin,
         }
 
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
@@ -164,10 +180,14 @@ def _require_user(credentials: HTTPAuthorizationCredentials = Depends(AUTH_SCHEM
     if not user_sub:
         raise _auth_error("Token missing subject")
 
+    existing_settings = get_user_settings(user_sub)
+    is_admin = bool(existing_settings.get("is_admin", False)) if existing_settings else False
+
     return {
         "sub": user_sub,
         "email": info.get("email"),
         "name": info.get("name"),
+        "is_admin": is_admin,
     }
 
 
@@ -534,13 +554,38 @@ async def upload_files(
                 )
 
     reused_carelink: tuple[Path, dict] | None = None
+    has_db_cgm = False
     if not has_uploaded_carelink_csv:
         reused_carelink = _find_reusable_carelink_csv(fit_start_dt, fit_end_dt, data_root=data_root)
         if reused_carelink is None:
-            raise HTTPException(
-                status_code=400,
-                detail="No Carelink CSV uploaded, and no existing loaded CSV covers this walk's activity window",
-            )
+            # Check if aligning CGM events exist in the database before rejecting
+            if fit_start_dt is not None and fit_end_dt is not None:
+                try:
+                    pad_s = fit_start_dt - timedelta(minutes=30)
+                    pad_e = fit_end_dt + timedelta(minutes=60)
+                    start_d = (pad_s.date() - timedelta(days=1)).strftime("%Y-%m-%d")
+                    end_d = (pad_e.date() + timedelta(days=1)).strftime("%Y-%m-%d")
+                    candidate_events = get_glycemic_events_for_window(user['sub'], start_d, end_d)
+                    for ev in candidate_events:
+                        if ev.get("event_type") == "cgm" and ev.get("bg_mmol") is not None:
+                            ts_str = str(ev.get("timestamp_utc", "")).replace("Z", "+00:00")
+                            try:
+                                dt = datetime.fromisoformat(ts_str)
+                                if dt.tzinfo is None:
+                                    dt = dt.replace(tzinfo=timezone.utc)
+                                if pad_s <= dt <= pad_e:
+                                    has_db_cgm = True
+                                    break
+                            except Exception:
+                                continue
+                except Exception:
+                    has_db_cgm = False
+
+            if not has_db_cgm:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No Carelink CSV uploaded, and no existing loaded CSV covers this walk's activity window",
+                )
 
     walk_name = (name or "").strip()
     walk_id = _make_walk_id(date, fit_start_dt, walk_name, date_dir, user_sub=user['sub'])
@@ -573,6 +618,17 @@ async def upload_files(
         dest = walk_dir / reused_csv_path.name
         dest.write_bytes(reused_csv_path.read_bytes())
         reused.append(reused_csv_path.name)
+    elif has_db_cgm:
+        attached = attach_aligning_cgm_to_walk(
+            walk_dir=walk_dir,
+            user_sub=user['sub'],
+            fit_start_dt=fit_start_dt,
+            fit_end_dt=fit_end_dt,
+            get_glycemic_events_fn=get_glycemic_events_for_window,
+            fit_time_bounds_fn=_fit_time_bounds,
+        )
+        if attached:
+            reused.append("cgm_sync.csv")
 
     return {"id": walk_id, "date": date, "uploaded": saved, "reused": reused}
 
@@ -599,6 +655,20 @@ def _get_walk_analysis_data(
     walk_dir = _find_walk_dir(walk_id, data_root)
     if walk_dir is None or not walk_dir.exists() or not walk_dir.is_dir():
         raise HTTPException(status_code=404, detail='Walk not found')
+
+    if not list(walk_dir.glob("*.csv")):
+        try:
+            user_sub = data_root.name
+            attached = attach_aligning_cgm_to_walk(
+                walk_dir=walk_dir,
+                user_sub=user_sub,
+                get_glycemic_events_fn=get_glycemic_events_for_window,
+                fit_time_bounds_fn=_fit_time_bounds,
+            )
+            if attached:
+                logger.info(f"Attached aligning CGM data from database to walk {walk_id}")
+        except Exception as exc:
+            logger.debug(f"Could not auto-attach CGM data to walk {walk_id}: {exc}")
 
     walk_meta = _load_walk_meta(walk_dir)
     date, walk_name, payload, metrics, route_fingerprint, route_series = build_walk_analysis_payload(
@@ -741,6 +811,11 @@ def list_walk_share_links(walk_id: str, user: dict = Depends(_require_user)):
 from telemetry.sync_service import (
     GarminAuthState,
     active_auth_attempts,
+    InFlightFetchGuard,
+    is_garmin_fetch_in_progress,
+    acquire_garmin_fetch_lock,
+    attach_aligning_cgm_to_walk,
+    auto_import_garmin_workouts_for_dates,
     get_user_walk_windows_and_summaries,
     import_single_garmin_activity,
     sync_carelink_raw_to_overlapping_walks,
@@ -798,6 +873,18 @@ def daily_range_analysis(
         force=force,
         linked_walks_by_date=linked_by_date,
     )
+    settings = get_user_settings(user_sub) or {}
+    garmin_connected = bool(settings.get("garmin_email"))
+    auto_fetch_enabled = bool(settings.get("auto_fetch_garmin", True))
+    max_lookback = int(settings.get("max_auto_fetch_days", 30))
+    missing_dates = get_missing_coverage_dates(user_sub, date_list, provider="garmin", max_lookback_days=max_lookback) if garmin_connected else []
+    result["garmin_sync_status"] = {
+        "connected": garmin_connected,
+        "auto_fetch_enabled": auto_fetch_enabled,
+        "status": "missing" if missing_dates else "synced",
+        "missing_dates": missing_dates,
+        "in_progress_dates": [d for d in date_list if is_garmin_fetch_in_progress(user_sub, d)],
+    }
     return _json_with_cache(result, request, public=False)
 
 
@@ -888,6 +975,18 @@ def daily_analysis_endpoint(
         force=force,
         linked_walks=linked_by_date.get(date, []),
     )
+    settings = get_user_settings(user_sub) or {}
+    garmin_connected = bool(settings.get("garmin_email"))
+    auto_fetch_enabled = bool(settings.get("auto_fetch_garmin", True))
+    max_lookback = int(settings.get("max_auto_fetch_days", 30))
+    missing_dates = get_missing_coverage_dates(user_sub, [date], provider="garmin", max_lookback_days=max_lookback) if garmin_connected else []
+    result["garmin_sync_status"] = {
+        "connected": garmin_connected,
+        "auto_fetch_enabled": auto_fetch_enabled,
+        "status": "missing" if missing_dates else "synced",
+        "missing_dates": missing_dates,
+        "in_progress_dates": [d for d in [date] if is_garmin_fetch_in_progress(user_sub, d)],
+    }
     return _json_with_cache(result, request, public=False)
 
 
@@ -1067,8 +1166,10 @@ def get_settings(user: dict = Depends(_require_user)):
             "iob_calculation_method": None,
             "insulin_profile": None,
         }
-        upsert_user_settings(user['sub'], default_settings)
+        upsert_user_settings(user['sub'], default_settings, is_admin_caller=_is_admin_user(user))
         settings = get_user_settings(user['sub'])
+    if _is_admin_user(user):
+        settings["is_admin"] = True
     return settings
 
 
@@ -1076,7 +1177,7 @@ def get_settings(user: dict = Depends(_require_user)):
 @app.post('/api/settings')
 def update_settings(settings: dict, user: dict = Depends(_require_user)):
     try:
-        upsert_user_settings(user['sub'], settings)
+        upsert_user_settings(user['sub'], settings, is_admin_caller=_is_admin_user(user))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "ok"}
@@ -1322,6 +1423,7 @@ def _import_single_garmin_activity(
         fit_time_bounds_fn=_fit_time_bounds,
         fit_file_identity_fn=_fit_file_identity,
         refresh_walk_analytics_fn=refresh_walk_analytics_if_needed,
+        get_glycemic_events_fn=get_glycemic_events_for_window,
         override_name=override_name,
         override_date=override_date,
         carelink_bytes=carelink_bytes,
@@ -1458,6 +1560,331 @@ async def import_selected_garmin_activity(
     return {"status": "ok", "walk": imported_walk}
 
 
+def _get_garmin_client(user_sub: str, data_root: Path):
+    settings = get_user_settings(user_sub)
+    if not settings or not settings.get("garmin_email"):
+        logger.warning(f"Garmin client init aborted: no Garmin email connected for user sub: {user_sub}")
+        raise HTTPException(status_code=400, detail="Garmin Connect not configured.")
+    garmin_email = settings["garmin_email"]
+    token_store = str(data_root / ".garminconnect")
+    from garminconnect import Garmin
+    try:
+        logger.info(f"Logging into Garmin using tokenstore at {token_store} for user sub: {user_sub}")
+        client = Garmin(email=garmin_email, password="")
+        client.login(tokenstore=token_store)
+        return client
+    except Exception as e:
+        logger.error(f"Garmin session authentication failed for user sub: {user_sub}. Error: {e}", exc_info=True)
+        raise HTTPException(status_code=401, detail=f"Garmin session invalid: {e}. Please reconnect.")
+
+
+def _classify_garmin_upstream_error(exc: Exception) -> str:
+    err_msg = str(getattr(exc, "detail", exc)).lower()
+    if (isinstance(exc, HTTPException) and exc.status_code == 401) or any(
+        w in err_msg for w in ("401", "unauthorized", "expired", "invalid session", "reconnect")
+    ):
+        return "auth"
+    if (isinstance(exc, HTTPException) and exc.status_code == 429) or any(
+        w in err_msg for w in ("429", "too many requests", "rate limit")
+    ):
+        return "rate_limit"
+    return "other"
+
+
+@app.get("/api/garmin/coverage")
+def get_garmin_coverage_endpoint(
+    start_date: str,
+    end_date: str | None = None,
+    user: dict = Depends(_require_user),
+):
+    user_sub = user["sub"]
+    end_date_str = (end_date or start_date).strip()[:10]
+    start_date_str = start_date.strip()[:10]
+    try:
+        dates = resolve_sync_date_range(start_date=start_date_str, end_date=end_date_str, default_days=1, max_days=90)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    settings = get_user_settings(user_sub) or {}
+    max_lookback = int(settings.get("max_auto_fetch_days") or 30)
+    cov_map = get_provider_coverage(user_sub, "garmin", dates)
+    missing = get_missing_coverage_dates(user_sub, dates, provider="garmin", max_lookback_days=max_lookback)
+    return {
+        "provider": "garmin",
+        "start_date": dates[0],
+        "end_date": dates[-1],
+        "coverage": list(cov_map.values()),
+        "missing_dates": missing,
+    }
+
+
+@app.post("/api/garmin/auto-fetch")
+def auto_fetch_garmin_endpoint(
+    payload: dict | None = Body(default=None),
+    user: dict = Depends(_require_user),
+):
+    user_sub = user["sub"]
+    req = payload or {}
+    req_dates = req.get("dates")
+    start_date_req = req.get("start_date")
+    end_date_req = req.get("end_date")
+    include_walks = bool(req.get("include_walks", True))
+    include_epochs = bool(req.get("include_epochs", True))
+    force = bool(req.get("force", False))
+
+    settings = get_user_settings(user_sub) or {}
+    if not settings.get("garmin_email"):
+        raise HTTPException(status_code=400, detail="Garmin Connect not configured for user. Please connect account in settings.")
+
+    max_lookback = int(settings.get("max_auto_fetch_days") or 30)
+
+    if not settings.get("auto_fetch_garmin", True) and not force:
+        logger.info(
+            f"Auto-fetch Garmin skipped for user sub: {user_sub}: auto_fetch_garmin is disabled in user settings.",
+            extra={"user_sub": user_sub},
+        )
+        return {
+            "status": "disabled",
+            "requested_dates": req_dates or ([start_date_req] if start_date_req else []),
+            "fetched_dates": [],
+            "skipped_dates": [{"date": d, "reason": "auto_fetch_disabled"} for d in (req_dates or [])],
+            "epochs_upserted": 0,
+            "walks_imported": [],
+        }
+
+    if req_dates is not None and isinstance(req_dates, list):
+        target_dates = sorted({str(d).strip()[:10] for d in req_dates if str(d).strip()[:10]})
+    else:
+        try:
+            target_dates = resolve_sync_date_range(
+                start_date=start_date_req,
+                end_date=end_date_req,
+                default_days=1,
+                max_days=max_lookback,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    if not target_dates:
+        return {
+            "status": "ok",
+            "requested_dates": [],
+            "fetched_dates": [],
+            "skipped_dates": [],
+            "epochs_upserted": 0,
+            "walks_imported": [],
+        }
+
+    logger.info(
+        f"Auto-fetch Garmin triggered for user sub: {user_sub}: {len(target_dates)} dates ({target_dates[0]} to {target_dates[-1]}), force={force}",
+        extra={"user_sub": user_sub},
+    )
+
+    cov_map = get_provider_coverage(user_sub, "garmin", target_dates)
+    now_dt = datetime.now(timezone.utc)
+    min_allowed_date_str = (now_dt.date() - timedelta(days=max(1, max_lookback))).isoformat()
+
+    if not force:
+        missing_dates = get_missing_coverage_dates(user_sub, target_dates, provider="garmin", max_lookback_days=max_lookback)
+    else:
+        missing_dates = target_dates
+
+    skipped_dates: list[dict] = []
+    for d in target_dates:
+        if d in missing_dates:
+            continue
+        if d < min_allowed_date_str:
+            reason = "beyond_lookback_window"
+        else:
+            rec = cov_map.get(d)
+            if not rec:
+                reason = "already_cached_or_empty"
+            elif rec.get("status") == "empty":
+                reason = "known_empty_permanent"
+            elif rec.get("status") == "synced":
+                reason = "already_synced"
+            elif rec.get("status") == "unavailable":
+                reason = "unavailable"
+            elif rec.get("cooldown_until_utc"):
+                reason = "cooldown_active"
+            else:
+                reason = "already_cached_or_empty"
+        skipped_dates.append({"date": d, "reason": reason})
+
+    # Acquire per-date in-flight deduplication locks (FR-008)
+    acquired_guards: list[tuple[str, InFlightFetchGuard]] = []
+    dates_to_fetch: list[str] = []
+    for d in missing_dates:
+        guard = acquire_garmin_fetch_lock(user_sub, d, provider="garmin")
+        if guard.__enter__():
+            acquired_guards.append((d, guard))
+            dates_to_fetch.append(d)
+        else:
+            skipped_dates.append({"date": d, "reason": "in_progress"})
+
+    logger.info(
+        f"Auto-fetch coverage evaluation for user sub: {user_sub}: {len(skipped_dates)} date(s) skipped (cached/cooldown/in_progress), {len(dates_to_fetch)} date(s) to fetch",
+        extra={"user_sub": user_sub},
+    )
+
+    if not dates_to_fetch:
+        return {
+            "status": "ok",
+            "requested_dates": target_dates,
+            "fetched_dates": [],
+            "skipped_dates": skipped_dates,
+            "epochs_upserted": 0,
+            "walks_imported": [],
+        }
+
+    def _record_upstream_error_and_raise(exc: Exception, affected_dates: list[str]) -> None:
+        kind = _classify_garmin_upstream_error(exc)
+        err_now = datetime.now(timezone.utc)
+        err_now_iso = err_now.isoformat()
+        cooldown_iso = (err_now + timedelta(minutes=5)).isoformat()
+        if kind == "auth":
+            msg = "Garmin session expired. Please reconnect in settings."
+            for d in affected_dates:
+                upsert_provider_coverage(
+                    user_sub=user_sub,
+                    local_date=d,
+                    status="error",
+                    provider="garmin",
+                    last_attempt_utc=err_now_iso,
+                    cooldown_until_utc=cooldown_iso,
+                    error_message=msg,
+                )
+            raise HTTPException(status_code=401, detail=msg)
+        if kind == "rate_limit":
+            msg = "Upstream rate limit cooldown active for requested dates. Please retry later."
+            for d in affected_dates:
+                upsert_provider_coverage(
+                    user_sub=user_sub,
+                    local_date=d,
+                    status="error",
+                    provider="garmin",
+                    last_attempt_utc=err_now_iso,
+                    cooldown_until_utc=cooldown_iso,
+                    error_message=msg,
+                )
+            logger.warning(
+                f"Garmin auto-fetch rate-limited (429) for user sub: {user_sub}; 5-minute cooldown applied.",
+                extra={"user_sub": user_sub},
+            )
+            raise HTTPException(status_code=429, detail=msg)
+        for d in affected_dates:
+            upsert_provider_coverage(
+                user_sub=user_sub,
+                local_date=d,
+                status="error",
+                provider="garmin",
+                last_attempt_utc=err_now_iso,
+                cooldown_until_utc=cooldown_iso,
+                error_message=str(getattr(exc, "detail", exc)),
+            )
+        raise exc
+
+    try:
+        data_root = _user_data_dir(user_sub)
+        try:
+            client = _get_garmin_client(user_sub, data_root)
+        except Exception as exc:
+            _record_upstream_error_and_raise(exc, dates_to_fetch)
+
+        try:
+            walks_imported = []
+            if include_walks:
+                walks_imported = auto_import_garmin_workouts_for_dates(
+                    client=client,
+                    user_sub=user_sub,
+                    dates=dates_to_fetch,
+                    data_root=data_root,
+                    import_single_activity_fn=_import_single_garmin_activity,
+                    iter_walk_dirs_fn=_iter_walk_dirs,
+                    load_walk_meta_fn=_load_walk_meta,
+                    refresh_walk_analytics_fn=refresh_walk_analytics_if_needed,
+                    find_walk_dir_fn=lambda wid: _find_walk_dir(wid, data_root),
+                    get_walk_analysis_data_fn=lambda wid, persist_analytics=False: _get_walk_analysis_data(
+                        wid,
+                        persist_analytics=persist_analytics,
+                        data_root=data_root,
+                    ),
+                    fit_time_bounds_fn=_fit_time_bounds,
+                    get_glycemic_events_fn=get_glycemic_events_for_window,
+                )
+
+            walk_windows, linked_by_date = _get_user_walk_windows_and_summaries(user_sub, data_root)
+            walks_count_by_date = {d: len(linked_by_date.get(d, [])) for d in dates_to_fetch}
+
+            all_epochs = []
+            all_summaries = []
+            cov_records: dict[str, dict] = {}
+            if include_epochs:
+                all_epochs, all_summaries, cov_records = fetch_garmin_epochs_with_coverage(
+                    client=client,
+                    user_sub=user_sub,
+                    dates=dates_to_fetch,
+                    walk_windows=walk_windows,
+                    walks_count_by_date=walks_count_by_date,
+                    upsert_epochs_fn=upsert_activity_epochs,
+                    upsert_summary_fn=upsert_daily_wellness_summary,
+                    upsert_coverage_fn=upsert_provider_coverage,
+                )
+            else:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for d_str in dates_to_fetch:
+                    w_cnt = walks_count_by_date.get(d_str, 0)
+                    upsert_provider_coverage(
+                        user_sub=user_sub,
+                        local_date=d_str,
+                        status="synced" if w_cnt > 0 else "empty",
+                        provider="garmin",
+                        epoch_count=0,
+                        has_walks=1 if w_cnt > 0 else 0,
+                        walks_count=w_cnt,
+                        last_attempt_utc=now_iso,
+                    )
+                    cov_records[d_str] = {"local_date": d_str, "status": "synced" if w_cnt > 0 else "empty"}
+        except Exception as exc:
+            _record_upstream_error_and_raise(exc, dates_to_fetch)
+
+        epochs_count = len(all_epochs)
+        fetched_ok_dates = [d for d in dates_to_fetch if cov_records.get(d, {}).get("status") != "error"]
+
+        # Recompute daily analytics for touched dates
+        touched_dates = sorted(set(fetched_ok_dates))
+        for d_str in touched_dates:
+            try:
+                get_or_compute_daily_analytics(
+                    user_sub=user_sub,
+                    local_date=d_str,
+                    force=True,
+                    linked_walks=linked_by_date.get(d_str, []),
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"Failed to recompute daily analytics for {d_str}: {exc}",
+                    extra={"user_sub": user_sub},
+                )
+
+        logger.info(
+            f"Auto-fetch Garmin completed for user sub: {user_sub}: {epochs_count} epochs upserted, {len(walks_imported)} walk(s) imported across {len(touched_dates)} day(s)",
+            extra={"user_sub": user_sub},
+        )
+
+        return {
+            "status": "ok",
+            "requested_dates": target_dates,
+            "fetched_dates": fetched_ok_dates,
+            "skipped_dates": skipped_dates,
+            "epochs_upserted": epochs_count,
+            "walks_imported": walks_imported,
+        }
+    finally:
+        for _, guard in acquired_guards:
+            guard.__exit__(None, None, None)
+
+
 @app.post("/api/garmin/sync")
 def sync_garmin_walks(
     payload: dict | None = Body(default=None),
@@ -1528,14 +1955,36 @@ def sync_garmin_walks(
                 continue
 
             # Duplicate checking
-            already_imported = False
+            matching_walk_dir = None
             for walk_dir in _iter_walk_dirs(data_root):
                 meta = _load_walk_meta(walk_dir)
                 if meta.get("garmin_activity_id") == str(activity_id) or meta.get("start_time") == act.get("startTimeGMT"):
-                    already_imported = True
+                    matching_walk_dir = walk_dir
                     break
 
-            if already_imported:
+            if matching_walk_dir is not None:
+                # If already imported but lacks any CGM/CareLink CSV, check if aligning CGM data is now available in DB
+                if not list(matching_walk_dir.glob("*.csv")):
+                    attached = attach_aligning_cgm_to_walk(
+                        walk_dir=matching_walk_dir,
+                        user_sub=user_sub,
+                        get_glycemic_events_fn=get_glycemic_events_for_window,
+                        fit_time_bounds_fn=_fit_time_bounds,
+                    )
+                    if attached:
+                        meta = _load_walk_meta(matching_walk_dir)
+                        refresh_walk_analytics_if_needed(
+                            meta["id"],
+                            force=True,
+                            find_walk_dir=lambda wid: _find_walk_dir(wid, data_root),
+                            get_walk_analysis_data=lambda wid, persist_analytics=False: _get_walk_analysis_data(
+                                wid,
+                                persist_analytics=persist_analytics,
+                                data_root=data_root,
+                            ),
+                        )
+                        logger.info(f"Attached aligning CGM data to existing walk {meta['id']}")
+                        imported_walks.append({"id": meta["id"], "name": meta.get("name"), "date": meta.get("date"), "cgm_updated": True})
                 logger.debug(f"Garmin activity {activity_id} already imported. Skipping.")
                 continue
 
@@ -1975,11 +2424,15 @@ def get_system_logs(
     level: str | None = None,
     service: str | None = None,
     search: str | None = None,
+    target_user_sub: str | None = None,
     limit: int = 100,
     offset: int = 0,
     user: dict = Depends(_require_user),
 ):
     user_sub = user['sub']
+    is_admin = _is_admin_user(user)
+    effective_target = target_user_sub if is_admin else None
+
     logs, total = query_system_logs(
         category=category,
         auth_only=auth_only,
@@ -1989,23 +2442,50 @@ def get_system_logs(
         service=service,
         search=search,
         user_sub=user_sub,
+        target_user_sub=effective_target,
+        is_admin=is_admin,
         limit=min(max(1, limit), 500),
         offset=max(0, offset),
     )
-    summary = get_logs_summary(user_sub=user_sub)
+    summary = get_logs_summary(
+        user_sub=user_sub,
+        target_user_sub=effective_target,
+        is_admin=is_admin,
+    )
+    if is_admin and effective_target and effective_target != user_sub:
+        log_system_event(
+            level="INFO",
+            category="system",
+            service="admin",
+            message=f"Admin {user_sub} queried diagnostic logs for target={effective_target} ({total} matching)",
+            user_sub=user_sub,
+            details={
+                "admin_sub": user_sub,
+                "target_user_sub": effective_target,
+                "total": total,
+            },
+        )
     return {
         "logs": logs,
         "total": total,
         "summary": summary,
+        "is_admin": is_admin,
     }
 
 
 @app.get("/api/system/logs/summary")
 def get_system_logs_summary(
+    target_user_sub: str | None = None,
     user: dict = Depends(_require_user),
 ):
     user_sub = user['sub']
-    return get_logs_summary(user_sub=user_sub)
+    is_admin = _is_admin_user(user)
+    effective_target = target_user_sub if is_admin else None
+    return get_logs_summary(
+        user_sub=user_sub,
+        target_user_sub=effective_target,
+        is_admin=is_admin,
+    )
 
 
 @app.post("/api/system/logs/clear")
@@ -2014,8 +2494,35 @@ def clear_system_logs_endpoint(
     user: dict = Depends(_require_user),
 ):
     user_sub = user['sub']
+    is_admin = _is_admin_user(user)
     before_ts = payload.get("before_timestamp")
-    cleared = clear_system_logs(user_sub=user_sub, before_timestamp=before_ts)
+
+    if is_admin:
+        all_users = bool(payload.get("all_users", False))
+        target_user = payload.get("target_user_sub")
+        cleared = clear_system_logs(
+            user_sub=user_sub,
+            before_timestamp=before_ts,
+            all_users=all_users,
+            target_user_sub=target_user,
+            is_admin=True,
+        )
+        log_system_event(
+            level="INFO",
+            category="system",
+            service="admin",
+            message=f"Admin {user_sub} cleared {cleared} system logs (all_users={all_users}, target={target_user})",
+            user_sub=user_sub,
+            details={"admin_sub": user_sub, "cleared_count": cleared, "all_users": all_users, "target_user_sub": target_user},
+        )
+    else:
+        cleared = clear_system_logs(
+            user_sub=user_sub,
+            before_timestamp=before_ts,
+            all_users=False,
+            target_user_sub=None,
+            is_admin=False,
+        )
     return {"status": "ok", "cleared_count": cleared}
 
 
