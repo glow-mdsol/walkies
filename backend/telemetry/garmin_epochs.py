@@ -367,3 +367,163 @@ def fetch_garmin_epochs_for_dates(
             all_summaries.append(summary)
 
     return all_epochs, all_summaries
+
+
+
+def _is_garmin_auth_error(exc: Exception) -> bool:
+    msg = str(getattr(exc, "detail", exc)).lower()
+    return any(w in msg for w in ("401", "unauthorized", "expired", "invalid session", "reconnect"))
+
+
+def _is_garmin_rate_limit_error(exc: Exception) -> bool:
+    msg = str(getattr(exc, "detail", exc)).lower()
+    return any(w in msg for w in ("429", "too many requests", "rate limit"))
+
+
+def fetch_garmin_epochs_with_coverage(
+    client: Any,
+    user_sub: str,
+    dates: list[str],
+    walk_windows: list[dict] | None = None,
+    walks_count_by_date: dict[str, int] | None = None,
+    upsert_epochs_fn: Any = None,
+    upsert_summary_fn: Any = None,
+    upsert_coverage_fn: Any = None,
+) -> tuple[list[dict], list[dict], dict[str, dict]]:
+    """
+    Fetch and normalize Garmin epochs for dates, updating provider_sync_coverage.
+    Returns (all_epochs, all_summaries, coverage_records_by_date).
+    """
+    from datetime import timedelta
+
+    all_epochs: list[dict] = []
+    all_summaries: list[dict] = []
+    coverage_by_date: dict[str, dict] = {}
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    error_cooldown_iso = (now_dt + timedelta(minutes=5)).isoformat()
+
+    has_steps = hasattr(client, "get_steps_data")
+    has_stats = hasattr(client, "get_stats")
+    has_hr = hasattr(client, "get_heart_rates")
+
+    for d_str in dates:
+        raw_steps = []
+        raw_stats = {}
+        raw_hr = {}
+        step_error: Exception | None = None
+        stats_error: Exception | None = None
+        hr_error: Exception | None = None
+
+        try:
+            if has_steps:
+                try:
+                    res = client.get_steps_data(d_str)
+                    if isinstance(res, list):
+                        raw_steps = res
+                except Exception as exc:
+                    if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                        raise
+                    step_error = exc
+                    raw_steps = []
+
+            if has_stats:
+                try:
+                    res = client.get_stats(d_str)
+                    if isinstance(res, dict):
+                        raw_stats = res
+                except Exception as exc:
+                    if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                        raise
+                    stats_error = exc
+                    raw_stats = {}
+
+            if has_hr:
+                try:
+                    res = client.get_heart_rates(d_str)
+                    if isinstance(res, dict):
+                        raw_hr = res
+                except Exception as exc:
+                    if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                        raise
+                    hr_error = exc
+                    raw_hr = {}
+
+            # If primary steps fetch failed and no usable data was retrieved, do NOT negative-cache as empty
+            if step_error is not None and not raw_steps and not raw_stats:
+                raise step_error
+
+            day_epochs = normalize_garmin_day_epochs(
+                local_date=d_str,
+                raw_epochs=raw_steps,
+                hr_payload=raw_hr,
+                walk_windows=walk_windows,
+            )
+            day_summary = normalize_garmin_daily_summary(
+                local_date=d_str,
+                stats_payload=raw_stats if isinstance(raw_stats, dict) else {},
+                hr_payload=raw_hr if isinstance(raw_hr, dict) else None,
+                epochs=day_epochs,
+            )
+
+            epoch_count = len(day_epochs)
+            total_steps = day_summary.get("total_steps") or sum(e.get("steps", 0) for e in day_epochs)
+
+            w_count = (walks_count_by_date or {}).get(d_str, 0)
+            has_w = 1 if w_count > 0 else 0
+            if epoch_count > 0 or total_steps > 0 or w_count > 0:
+                status = "synced"
+            elif stats_error is not None or hr_error is not None:
+                raise (stats_error or hr_error)
+            else:
+                status = "empty"
+
+            if day_epochs and upsert_epochs_fn:
+                upsert_epochs_fn(user_sub, day_epochs)
+            if day_summary and upsert_summary_fn:
+                upsert_summary_fn(user_sub, d_str, day_summary)
+
+            if upsert_coverage_fn:
+                upsert_coverage_fn(
+                    user_sub,
+                    d_str,
+                    status,
+                    provider="garmin",
+                    epoch_count=epoch_count,
+                    has_walks=has_w,
+                    walks_count=w_count,
+                    last_attempt_utc=now_iso,
+                    cooldown_until_utc=None,
+                    error_message=None,
+                )
+
+            coverage_by_date[d_str] = {
+                "local_date": d_str,
+                "status": status,
+                "epoch_count": epoch_count,
+                "has_walks": has_w,
+                "walks_count": w_count,
+            }
+            all_epochs.extend(day_epochs)
+            all_summaries.append(day_summary)
+
+        except Exception as exc:
+            if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                raise
+            if upsert_coverage_fn:
+                upsert_coverage_fn(
+                    user_sub,
+                    d_str,
+                    "error",
+                    provider="garmin",
+                    last_attempt_utc=now_iso,
+                    cooldown_until_utc=error_cooldown_iso,
+                    error_message=str(exc),
+                )
+            coverage_by_date[d_str] = {
+                "local_date": d_str,
+                "status": "error",
+                "error_message": str(exc),
+            }
+
+    return all_epochs, all_summaries, coverage_by_date

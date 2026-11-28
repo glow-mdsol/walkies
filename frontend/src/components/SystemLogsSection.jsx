@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 
-export default function SystemLogsSection({ apiFetch }) {
+export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = false }) {
+  const [isAdmin, setIsAdmin] = useState(initialIsAdmin)
+  const [targetUserSub, setTargetUserSub] = useState('')
   const [logs, setLogs] = useState([])
   const [total, setTotal] = useState(0)
   const [summary, setSummary] = useState({
@@ -12,6 +14,11 @@ export default function SystemLogsSection({ apiFetch }) {
   })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+
+  // Sync prop changes
+  useEffect(() => {
+    setIsAdmin(initialIsAdmin)
+  }, [initialIsAdmin])
 
   // Filters
   const [filterMode, setFilterMode] = useState('all') // 'all' | 'auth_only' | 'connection_only' | 'exclude_conn' | 'errors'
@@ -57,6 +64,10 @@ export default function SystemLogsSection({ apiFetch }) {
         params.set('search', searchQuery.trim())
       }
 
+      if (isAdmin && targetUserSub.trim()) {
+        params.set('target_user_sub', targetUserSub.trim())
+      }
+
       const res = await apiFetch(`/api/system/logs?${params.toString()}`)
       if (!res.ok) {
         throw new Error(`Failed to fetch logs (${res.status})`)
@@ -67,12 +78,15 @@ export default function SystemLogsSection({ apiFetch }) {
       if (data.summary) {
         setSummary(data.summary)
       }
+      if (data.is_admin !== undefined) {
+        setIsAdmin(Boolean(data.is_admin))
+      }
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false)
     }
-  }, [apiFetch, filterMode, serviceFilter, levelFilter, searchQuery])
+  }, [apiFetch, filterMode, serviceFilter, levelFilter, searchQuery, isAdmin, targetUserSub])
 
   useEffect(() => {
     fetchLogs()
@@ -87,12 +101,25 @@ export default function SystemLogsSection({ apiFetch }) {
   }, [autoRefresh, fetchLogs])
 
   const handleClearLogs = async () => {
-    if (!window.confirm('Are you sure you want to clear all system logs?')) return
+    let confirmMsg = 'Are you sure you want to clear your diagnostic logs?'
+    let payload = {}
+
+    if (isAdmin) {
+      if (targetUserSub.trim()) {
+        confirmMsg = `Are you sure you want to clear diagnostic logs for target: "${targetUserSub.trim()}"?`
+        payload = { target_user_sub: targetUserSub.trim() }
+      } else {
+        confirmMsg = 'Administrator Action: Are you sure you want to clear ALL diagnostic logs across all users and platform subsystems?'
+        payload = { all_users: true }
+      }
+    }
+
+    if (!window.confirm(confirmMsg)) return
     try {
       const res = await apiFetch('/api/system/logs/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(payload),
       })
       if (res.ok) {
         fetchLogs()
@@ -155,6 +182,38 @@ export default function SystemLogsSection({ apiFetch }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {/* Scope Header */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', paddingBottom: '0.25rem' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <h3 style={{ margin: 0, fontSize: '1.25rem' }}>
+              {isAdmin ? 'Admin Diagnostic Console' : 'My Diagnostic Logs'}
+            </h3>
+            {isAdmin && (
+              <span style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.25rem',
+                padding: '0.15rem 0.55rem',
+                borderRadius: '9999px',
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                background: '#e0f2fe',
+                color: '#0369a1',
+                border: '1px solid #bae6fd',
+              }}>
+                🛡️ Administrator Mode
+              </span>
+            )}
+          </div>
+          <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+            {isAdmin
+              ? 'Cross-tenant diagnostic event stream across all users and platform subsystems.'
+              : 'Diagnostic events, synchronization traces, and errors scoped strictly to your account.'}
+          </p>
+        </div>
+      </div>
+
       {/* Overview & Quick Metrics */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
         <div
@@ -258,6 +317,68 @@ export default function SystemLogsSection({ apiFetch }) {
 
       {/* Filter Toolbar */}
       <div style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        {isAdmin && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', padding: '0.6rem 0.85rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 'var(--radius)' }}>
+            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+              🎯 Target Scope:
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setTargetUserSub('')}
+              style={{
+                padding: '0.25rem 0.65rem',
+                fontSize: '0.78rem',
+                borderRadius: '16px',
+                backgroundColor: targetUserSub === '' ? '#0284c7' : '#fff',
+                color: targetUserSub === '' ? '#fff' : 'var(--text)',
+                borderColor: targetUserSub === '' ? '#0284c7' : 'var(--border)',
+                fontWeight: targetUserSub === '' ? 600 : 400,
+              }}
+            >
+              All Users & System
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setTargetUserSub('system')}
+              style={{
+                padding: '0.25rem 0.65rem',
+                fontSize: '0.78rem',
+                borderRadius: '16px',
+                backgroundColor: targetUserSub === 'system' ? '#0284c7' : '#fff',
+                color: targetUserSub === 'system' ? '#fff' : 'var(--text)',
+                borderColor: targetUserSub === 'system' ? '#0284c7' : 'var(--border)',
+                fontWeight: targetUserSub === 'system' ? 600 : 400,
+              }}
+            >
+              ⚙️ Platform Only (Unscoped)
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto' }}>
+              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>User Sub:</span>
+              <input
+                type="text"
+                className="setup-text-input"
+                placeholder="Filter by user sub"
+                value={targetUserSub === 'system' ? '' : targetUserSub}
+                onChange={(e) => setTargetUserSub(e.target.value)}
+                style={{ width: '200px', padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
+              />
+              {targetUserSub && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setTargetUserSub('')}
+                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                  title="Reset scope filter"
+                >
+                  Clear Scope
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
           <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-muted)', marginRight: '0.25rem' }}>Quick Filters:</span>
           
@@ -572,6 +693,42 @@ export default function SystemLogsSection({ apiFetch }) {
                         >
                           {item.service}
                         </span>
+                      )}
+
+                      {/* Admin User Attribution Badge */}
+                      {isAdmin && (
+                        item.user_sub ? (
+                          <span
+                            title={`Tenant Account: ${item.user_sub}`}
+                            style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              color: '#334155',
+                              background: '#f1f5f9',
+                              border: '1px solid #cbd5e1',
+                              padding: '0.12rem 0.45rem',
+                              borderRadius: '4px',
+                              fontFamily: 'monospace',
+                            }}
+                          >
+                            👤 {item.user_sub}
+                          </span>
+                        ) : (
+                          <span
+                            title="Unassociated platform / system-level event"
+                            style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              color: '#92400e',
+                              background: '#fef3c7',
+                              border: '1px solid #fde68a',
+                              padding: '0.12rem 0.45rem',
+                              borderRadius: '4px',
+                            }}
+                          >
+                            ⚙️ Platform
+                          </span>
+                        )
                       )}
 
                       {/* Classification Badge */}

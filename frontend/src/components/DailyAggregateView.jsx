@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   ComposedChart,
   Bar,
@@ -53,6 +53,7 @@ export default function DailyAggregateView({
   apiFetch,
   userSettings,
   onSelectWalk,
+  onOpenSettings,
   shareToken = null,
   sharedInitialData = null,
 }) {
@@ -71,6 +72,11 @@ export default function DailyAggregateView({
   )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [autoFetchingGarmin, setAutoFetchingGarmin] = useState(false)
+  const [autoFetchCount, setAutoFetchCount] = useState(0)
+  const [garminSessionExpired, setGarminSessionExpired] = useState(false)
+  const [garminFetchWarning, setGarminFetchWarning] = useState(null)
+  const latestFetchSeqRef = useRef(0)
 
   // Share modal state
   const [showShareModal, setShowShareModal] = useState(false)
@@ -110,28 +116,110 @@ export default function DailyAggregateView({
     unit
   )
 
+  const checkAndTriggerGarminAutoFetch = useCallback(
+    async (syncStatus, isRangeView, targetDate, targetDays, requestSeq) => {
+      if (shareToken || !apiFetch || !syncStatus) return
+      if (!syncStatus.connected || !syncStatus.auto_fetch_enabled) return
+      if (!syncStatus.missing_dates || syncStatus.missing_dates.length === 0) return
+
+      setAutoFetchingGarmin(true)
+      setAutoFetchCount(syncStatus.missing_dates.length)
+      setGarminSessionExpired(false)
+      setGarminFetchWarning(null)
+      try {
+        const res = await apiFetch('/api/garmin/auto-fetch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dates: syncStatus.missing_dates }),
+        })
+        if (requestSeq !== latestFetchSeqRef.current) return
+        if (res.status === 401) {
+          setGarminSessionExpired(true)
+          return
+        }
+        if (res.status === 429) {
+          setGarminFetchWarning(
+            'Garmin Connect rate limit reached. Displaying local cached data; automatic sync will retry after cooldown.'
+          )
+          return
+        }
+        if (!res.ok) {
+          const errPayload = await res.json().catch(() => ({}))
+          setGarminFetchWarning(
+            errPayload.detail ||
+              'Garmin Connect is temporarily unavailable. Displaying local cached data.'
+          )
+          return
+        }
+        const fetchRes = await res.json().catch(() => ({}))
+        if (requestSeq !== latestFetchSeqRef.current) return
+        if (fetchRes.fetched_dates && fetchRes.fetched_dates.length > 0) {
+          if (isRangeView) {
+            const startDateStr = shiftDateIso(targetDate, -(targetDays - 1))
+            const rRes = await apiFetch(
+              `/api/daily/range?start_date=${encodeURIComponent(startDateStr)}&end_date=${encodeURIComponent(targetDate)}`
+            )
+            const rPayload = await rRes.json().catch(() => ({}))
+            if (rRes.ok && requestSeq === latestFetchSeqRef.current) setRangeData(rPayload)
+          } else {
+            const dRes = await apiFetch(`/api/daily/${encodeURIComponent(targetDate)}/analysis`)
+            const dPayload = await dRes.json().catch(() => ({}))
+            if (dRes.ok && requestSeq === latestFetchSeqRef.current) setDailyData(dPayload)
+          }
+        }
+      } catch (err) {
+        console.warn('Garmin auto-fetch error:', err)
+        if (requestSeq === latestFetchSeqRef.current) {
+          setGarminFetchWarning(
+            'Could not reach Garmin Connect right now. Displaying local cached data.'
+          )
+        }
+      } finally {
+        if (requestSeq === latestFetchSeqRef.current) {
+          setAutoFetchingGarmin(false)
+          setAutoFetchCount(0)
+        }
+      }
+    },
+    [apiFetch, shareToken]
+  )
+
   const loadDailyData = useCallback(async (dateStr) => {
     if (shareToken) return
     if (!apiFetch) return
+    const reqSeq = ++latestFetchSeqRef.current
     setLoading(true)
     setError(null)
+    setAutoFetchingGarmin(false)
+    setGarminFetchWarning(null)
     try {
       const res = await apiFetch(`/api/daily/${encodeURIComponent(dateStr)}/analysis`)
       const payload = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(payload.detail || 'Failed to load daily correlation analysis')
+      if (reqSeq !== latestFetchSeqRef.current) return
       setDailyData(payload)
+      if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+        checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
+      }
     } catch (err) {
-      setError(err.message || 'Could not load daily analysis')
+      if (reqSeq === latestFetchSeqRef.current) {
+        setError(err.message || 'Could not load daily analysis')
+      }
     } finally {
-      setLoading(false)
+      if (reqSeq === latestFetchSeqRef.current) {
+        setLoading(false)
+      }
     }
-  }, [apiFetch, shareToken])
+  }, [apiFetch, shareToken, checkAndTriggerGarminAutoFetch])
 
   const loadRangeData = useCallback(async (endDateStr, daysCount) => {
     if (shareToken) return
     if (!apiFetch) return
+    const reqSeq = ++latestFetchSeqRef.current
     setLoading(true)
     setError(null)
+    setAutoFetchingGarmin(false)
+    setGarminFetchWarning(null)
     try {
       const startDateStr = shiftDateIso(endDateStr, -(daysCount - 1))
       const res = await apiFetch(
@@ -139,13 +227,21 @@ export default function DailyAggregateView({
       )
       const payload = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(payload.detail || 'Failed to load multi-day summary')
+      if (reqSeq !== latestFetchSeqRef.current) return
       setRangeData(payload)
+      if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+        checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
+      }
     } catch (err) {
-      setError(err.message || 'Could not load multi-day summary')
+      if (reqSeq === latestFetchSeqRef.current) {
+        setError(err.message || 'Could not load multi-day summary')
+      }
     } finally {
-      setLoading(false)
+      if (reqSeq === latestFetchSeqRef.current) {
+        setLoading(false)
+      }
     }
-  }, [apiFetch, shareToken])
+  }, [apiFetch, shareToken, checkAndTriggerGarminAutoFetch])
 
   useEffect(() => {
     if (shareToken) return
@@ -330,9 +426,86 @@ export default function DailyAggregateView({
             >
               🔗 Share
             </button>
+            {autoFetchingGarmin && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  fontSize: '0.8rem',
+                  padding: '0.25rem 0.65rem',
+                  borderRadius: '1rem',
+                  background: 'rgba(59, 130, 246, 0.1)',
+                  color: '#2563eb',
+                  fontWeight: 500,
+                }}
+              >
+                <span className="spinner" style={{ width: '0.75rem', height: '0.75rem', borderWidth: '2px', display: 'inline-block' }} />
+                {autoFetchCount > 1
+                  ? `Syncing Garmin history (${autoFetchCount} days)...`
+                  : 'Syncing Garmin history...'}
+              </span>
+            )}
           </div>
         )}
       </section>
+
+      {garminFetchWarning && !garminSessionExpired && !shareToken && (
+        <div
+          style={{
+            margin: '0.75rem 0',
+            padding: '0.65rem 1rem',
+            background: 'rgba(245, 158, 11, 0.1)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            borderRadius: 'var(--radius)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            fontSize: '0.85rem',
+            color: '#92400e',
+          }}
+        >
+          <span>⚠️ {garminFetchWarning}</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem', whiteSpace: 'nowrap' }}
+            onClick={() => setGarminFetchWarning(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {garminSessionExpired && !shareToken && (
+        <div
+          style={{
+            margin: '0.75rem 0',
+            padding: '0.65rem 1rem',
+            background: 'rgba(239, 68, 68, 0.1)',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            borderRadius: 'var(--radius)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            fontSize: '0.85rem',
+            color: '#b91c1c',
+          }}
+        >
+          <span>⚠️ Garmin Connect session expired. Reconnect in Settings to enable automatic historical syncing.</span>
+          {onOpenSettings && (
+            <button
+              className="btn-secondary"
+              style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+              onClick={() => onOpenSettings('garmin')}
+            >
+              Reconnect Garmin
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Public Share Link Management Panel */}
       {showShareModal && !shareToken && (

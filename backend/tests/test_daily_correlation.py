@@ -154,6 +154,7 @@ def test_garmin_sync_epochs_and_walk_deduplication(monkeypatch, tmp_path):
     class MockGarminWithEpochs:
         class ActivityDownloadFormat:
             FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
 
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email

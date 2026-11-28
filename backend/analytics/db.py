@@ -92,6 +92,9 @@ def init_analytics_db() -> None:
                 dexcom_region TEXT DEFAULT 'ous',
                 last_garmin_sync_at TEXT,
                 last_cgm_sync_at TEXT,
+                auto_fetch_garmin INTEGER NOT NULL DEFAULT 1,
+                max_auto_fetch_days INTEGER NOT NULL DEFAULT 30,
+                is_admin INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
 
@@ -177,6 +180,24 @@ def init_analytics_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_daily_analytics_user_date
                 ON daily_analytics(user_sub, local_date DESC);
 
+            CREATE TABLE IF NOT EXISTS provider_sync_coverage (
+                user_sub TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT 'garmin',
+                local_date TEXT NOT NULL,
+                status TEXT NOT NULL,
+                epoch_count INTEGER NOT NULL DEFAULT 0,
+                has_walks INTEGER NOT NULL DEFAULT 0,
+                walks_count INTEGER NOT NULL DEFAULT 0,
+                last_attempt_utc TEXT NOT NULL,
+                cooldown_until_utc TEXT,
+                error_message TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_sub, provider, local_date)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_provider_coverage_user_date
+                ON provider_sync_coverage (user_sub, provider, local_date, status);
+
             CREATE TABLE IF NOT EXISTS system_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
@@ -241,6 +262,9 @@ def init_analytics_db() -> None:
             ("dexcom_region", "TEXT DEFAULT 'ous'"),
             ("last_garmin_sync_at", "TEXT"),
             ("last_cgm_sync_at", "TEXT"),
+            ("auto_fetch_garmin", "INTEGER NOT NULL DEFAULT 1"),
+            ("max_auto_fetch_days", "INTEGER NOT NULL DEFAULT 30"),
+            ("is_admin", "INTEGER NOT NULL DEFAULT 0"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE user_settings ADD COLUMN {col} {typedef}")
@@ -511,7 +535,8 @@ def get_user_settings(user_sub: str) -> dict | None:
                    basal_rates_json, carb_ratios_json, insulin_sensitivity_factor, correction_threshold,
                    exercise_correction_factor, iob_calculation_method, insulin_profile_json,
                    garmin_email, carelink_email, dexcom_username, dexcom_region,
-                   last_garmin_sync_at, last_cgm_sync_at, updated_at
+                   last_garmin_sync_at, last_cgm_sync_at, auto_fetch_garmin, max_auto_fetch_days,
+                   is_admin, updated_at
             FROM user_settings
             WHERE user_sub = ?
             """,
@@ -528,6 +553,9 @@ def get_user_settings(user_sub: str) -> dict | None:
     res["basal_rates"] = json.loads(res["basal_rates_json"]) if res.get("basal_rates_json") else None
     res["carb_ratios"] = json.loads(res["carb_ratios_json"]) if res.get("carb_ratios_json") else None
     res["insulin_profile"] = json.loads(res["insulin_profile_json"]) if res.get("insulin_profile_json") else None
+    res["auto_fetch_garmin"] = bool(res.get("auto_fetch_garmin")) if res.get("auto_fetch_garmin") is not None else True
+    res["max_auto_fetch_days"] = int(res.get("max_auto_fetch_days")) if res.get("max_auto_fetch_days") is not None else 30
+    res["is_admin"] = bool(res.get("is_admin")) if res.get("is_admin") is not None else False
     res.pop("basal_rates_json", None)
     res.pop("carb_ratios_json", None)
     res.pop("insulin_profile_json", None)
@@ -546,7 +574,7 @@ def _to_mmol_if_needed(val: float | int | None, input_unit: str) -> float | None
     return round(fval, 2)
 
 
-def upsert_user_settings(user_sub: str, settings: dict) -> None:
+def upsert_user_settings(user_sub: str, settings: dict, is_admin_caller: bool = False) -> None:
     existing = get_user_settings(user_sub) or {}
 
     user_type = settings.get("user_type")
@@ -660,6 +688,19 @@ def upsert_user_settings(user_sub: str, settings: dict) -> None:
         cgm_provider = "carelink"
     last_garmin_sync_at = settings["last_garmin_sync_at"] if "last_garmin_sync_at" in settings else existing.get("last_garmin_sync_at")
     last_cgm_sync_at = settings["last_cgm_sync_at"] if "last_cgm_sync_at" in settings else existing.get("last_cgm_sync_at")
+    auto_fetch_garmin = 1 if settings.get("auto_fetch_garmin", existing.get("auto_fetch_garmin", 1)) else 0
+    raw_max_days = settings.get("max_auto_fetch_days", existing.get("max_auto_fetch_days", 30))
+    try:
+        max_auto_fetch_days = min(max(1, int(raw_max_days)), 90)
+    except (TypeError, ValueError):
+        max_auto_fetch_days = 30
+
+    # Privilege escalation defense:
+    # Only callers who are already admin can alter is_admin. Non-admin callers retain existing is_admin state.
+    if is_admin_caller and "is_admin" in settings:
+        is_admin = 1 if settings["is_admin"] else 0
+    else:
+        is_admin = 1 if existing.get("is_admin") else 0
 
     with analytics_conn() as conn:
         conn.execute(
@@ -670,9 +711,10 @@ def upsert_user_settings(user_sub: str, settings: dict) -> None:
                 basal_rates_json, carb_ratios_json, insulin_sensitivity_factor, correction_threshold,
                 exercise_correction_factor, iob_calculation_method, insulin_profile_json,
                 garmin_email, carelink_email, dexcom_username, dexcom_region,
-                last_garmin_sync_at, last_cgm_sync_at, updated_at
+                last_garmin_sync_at, last_cgm_sync_at, auto_fetch_garmin, max_auto_fetch_days,
+                is_admin, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_sub) DO UPDATE SET
                 user_type = excluded.user_type,
                 insulin_type = excluded.insulin_type,
@@ -696,6 +738,9 @@ def upsert_user_settings(user_sub: str, settings: dict) -> None:
                 dexcom_region = excluded.dexcom_region,
                 last_garmin_sync_at = excluded.last_garmin_sync_at,
                 last_cgm_sync_at = excluded.last_cgm_sync_at,
+                auto_fetch_garmin = excluded.auto_fetch_garmin,
+                max_auto_fetch_days = excluded.max_auto_fetch_days,
+                is_admin = excluded.is_admin,
                 updated_at = excluded.updated_at
             """,
             (
@@ -722,6 +767,9 @@ def upsert_user_settings(user_sub: str, settings: dict) -> None:
                 dexcom_region,
                 last_garmin_sync_at,
                 last_cgm_sync_at,
+                auto_fetch_garmin,
+                max_auto_fetch_days,
+                is_admin,
                 updated_at,
             ),
         )
@@ -1150,15 +1198,25 @@ def query_system_logs(
     service: str | None = None,
     search: str | None = None,
     user_sub: str | None = None,
+    target_user_sub: str | None = None,
+    is_admin: bool = False,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[list[dict], int]:
     clauses = []
     params = []
 
-    if user_sub is not None:
-        clauses.append("(user_sub = ? OR user_sub IS NULL)")
-        params.append(user_sub)
+    if is_admin:
+        if target_user_sub:
+            if target_user_sub.lower() == "system":
+                clauses.append("user_sub IS NULL")
+            else:
+                clauses.append("user_sub = ?")
+                params.append(target_user_sub)
+    else:
+        if user_sub is not None:
+            clauses.append("user_sub = ?")
+            params.append(user_sub)
 
     if auth_only:
         clauses.append("(is_auth_issue = 1 OR category = 'auth')")
@@ -1225,12 +1283,24 @@ def query_system_logs(
         return logs, total_count
 
 
-def get_logs_summary(user_sub: str | None = None) -> dict:
+def get_logs_summary(
+    user_sub: str | None = None,
+    target_user_sub: str | None = None,
+    is_admin: bool = False,
+) -> dict:
     clauses = []
     params = []
-    if user_sub is not None:
-        clauses.append("(user_sub = ? OR user_sub IS NULL)")
-        params.append(user_sub)
+    if is_admin:
+        if target_user_sub:
+            if target_user_sub.lower() == "system":
+                clauses.append("user_sub IS NULL")
+            else:
+                clauses.append("user_sub = ?")
+                params.append(target_user_sub)
+    else:
+        if user_sub is not None:
+            clauses.append("user_sub = ?")
+            params.append(user_sub)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     with analytics_conn() as conn:
@@ -1257,12 +1327,32 @@ def get_logs_summary(user_sub: str | None = None) -> dict:
         }
 
 
-def clear_system_logs(user_sub: str | None = None, before_timestamp: str | None = None) -> int:
+def clear_system_logs(
+    user_sub: str | None = None,
+    before_timestamp: str | None = None,
+    all_users: bool = False,
+    target_user_sub: str | None = None,
+    is_admin: bool = False,
+) -> int:
     clauses = []
     params = []
-    if user_sub is not None:
-        clauses.append("user_sub = ?")
-        params.append(user_sub)
+
+    if is_admin:
+        if all_users:
+            pass
+        elif target_user_sub:
+            if target_user_sub.lower() == "system":
+                clauses.append("user_sub IS NULL")
+            else:
+                clauses.append("user_sub = ?")
+                params.append(target_user_sub)
+        elif user_sub is not None:
+            clauses.append("user_sub = ?")
+            params.append(user_sub)
+    else:
+        if user_sub is not None:
+            clauses.append("user_sub = ?")
+            params.append(user_sub)
     if before_timestamp is not None:
         clauses.append("timestamp < ?")
         params.append(before_timestamp)
@@ -1271,3 +1361,165 @@ def clear_system_logs(user_sub: str | None = None, before_timestamp: str | None 
     with analytics_conn() as conn:
         cursor = conn.execute(f"DELETE FROM system_logs {where_sql}", params)
         return cursor.rowcount
+
+
+def get_provider_coverage(
+    user_sub: str,
+    provider: str = "garmin",
+    dates: list[str] | None = None,
+) -> dict[str, dict]:
+    """Retrieve coverage records for specified dates or all recorded dates for the user."""
+    clauses = ["user_sub = ?", "provider = ?"]
+    params: list = [user_sub, provider]
+
+    if dates:
+        placeholders = ",".join(["?"] * len(dates))
+        clauses.append(f"local_date IN ({placeholders})")
+        params.extend(dates)
+
+    sql = f"""
+        SELECT user_sub, provider, local_date, status, epoch_count, has_walks, walks_count,
+               last_attempt_utc, cooldown_until_utc, error_message, updated_at
+        FROM provider_sync_coverage
+        WHERE {' AND '.join(clauses)}
+        ORDER BY local_date ASC
+    """
+    with analytics_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    return {row["local_date"]: dict(row) for row in rows}
+
+
+def upsert_provider_coverage(
+    user_sub: str,
+    local_date: str,
+    status: str,
+    *,
+    provider: str = "garmin",
+    epoch_count: int = 0,
+    has_walks: int = 0,
+    walks_count: int = 0,
+    last_attempt_utc: str | None = None,
+    cooldown_until_utc: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Insert or update synchronization coverage state for a date."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    attempt_ts = last_attempt_utc or now_iso
+
+    with analytics_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO provider_sync_coverage (
+                user_sub, provider, local_date, status, epoch_count, has_walks, walks_count,
+                last_attempt_utc, cooldown_until_utc, error_message, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_sub, provider, local_date) DO UPDATE SET
+                status = excluded.status,
+                epoch_count = excluded.epoch_count,
+                has_walks = excluded.has_walks,
+                walks_count = excluded.walks_count,
+                last_attempt_utc = excluded.last_attempt_utc,
+                cooldown_until_utc = excluded.cooldown_until_utc,
+                error_message = excluded.error_message,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_sub,
+                provider,
+                local_date,
+                status,
+                int(epoch_count),
+                int(has_walks),
+                int(walks_count),
+                attempt_ts,
+                cooldown_until_utc,
+                error_message,
+                now_iso,
+            ),
+        )
+
+
+def get_missing_coverage_dates(
+    user_sub: str,
+    date_range: list[str],
+    *,
+    provider: str = "garmin",
+    max_lookback_days: int = 30,
+    ref_date: str | None = None,
+) -> list[str]:
+    """Identify which dates in date_range need upstream retrieval according to freshness and negative cache rules."""
+    from datetime import date as dt_date, timedelta
+
+    if not date_range:
+        return []
+
+    now_dt = datetime.now(timezone.utc)
+    today_dt = dt_date.fromisoformat(ref_date) if ref_date else now_dt.date()
+    today_str = today_dt.isoformat()
+    yesterday_str = (today_dt - timedelta(days=1)).isoformat()
+    min_allowed_date_str = (today_dt - timedelta(days=max(1, max_lookback_days))).isoformat()
+
+    coverage = get_provider_coverage(user_sub, provider, date_range)
+
+    # Check for legacy data already in activity_epochs or daily_wellness_summaries for unrecorded dates
+    unrecorded_dates = [d for d in date_range if d not in coverage and d >= min_allowed_date_str]
+    if unrecorded_dates:
+        with analytics_conn() as conn:
+            ph = ",".join(["?"] * len(unrecorded_dates))
+            epoch_counts = conn.execute(
+                f"SELECT local_date, COUNT(*) as cnt FROM activity_epochs WHERE user_sub = ? AND local_date IN ({ph}) GROUP BY local_date",
+                [user_sub] + unrecorded_dates,
+            ).fetchall()
+            for r in epoch_counts:
+                d_str = r["local_date"]
+                cnt = r["cnt"]
+                if cnt > 0:
+                    upsert_provider_coverage(user_sub, d_str, "synced", provider=provider, epoch_count=cnt)
+                    coverage[d_str] = {"local_date": d_str, "status": "synced", "epoch_count": cnt, "cooldown_until_utc": None}
+
+    missing: list[str] = []
+
+    for d_str in date_range:
+        # Bounded lookback check
+        if d_str < min_allowed_date_str:
+            continue
+
+        rec = coverage.get(d_str)
+        if not rec:
+            missing.append(d_str)
+            continue
+
+        status = rec["status"]
+        cooldown_str = rec.get("cooldown_until_utc")
+        in_cooldown = False
+        if cooldown_str:
+            try:
+                cooldown_dt = datetime.fromisoformat(cooldown_str)
+                in_cooldown = now_dt < cooldown_dt
+            except (ValueError, TypeError):
+                in_cooldown = False
+
+        if status == "synced":
+            # If it's today, check if cooldown elapsed
+            if d_str == today_str:
+                if not in_cooldown:
+                    missing.append(d_str)
+            # Past dates (yesterday and older) are fully cached
+        elif status == "empty":
+            # For past dates (>= 2 days ago), empty is permanent negative cache
+            if d_str == today_str or d_str == yesterday_str:
+                if not in_cooldown:
+                    missing.append(d_str)
+        elif status == "error":
+            # If error cooldown expired, retry
+            if not in_cooldown:
+                missing.append(d_str)
+        elif status == "unavailable":
+            continue
+        else:
+            if not in_cooldown:
+                missing.append(d_str)
+
+    return missing

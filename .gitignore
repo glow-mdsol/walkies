@@ -16,6 +16,7 @@ backend/analytics.sqlite3
 backend/analytics.sqlite3-*
 backend/tests/test_analytics.sqlite3
 backend/tests/test_analytics_migration.sqlite3
+backend/tests/test_*.sqlite3
 
 data/*
 
