@@ -1,16 +1,16 @@
 ###############################################################################
-#  
+#
 #  Carelink Client 2 library
-#  
+#
 #  Description:
 #
 #    This library implements a client for the Medtronic Carelink API
 #    as used by the official Carelink Connect Android app.
-#  
+#
 #  Author:
 #
 #    Ondrej Wisniewski (ondrej.wisniewski *at* gmail.com)
-#  
+#
 #  Changelog:
 #
 #    28/12/2023 - Initial version
@@ -29,7 +29,6 @@ import time
 import base64
 import os
 import logging as log
-from datetime import datetime, timedelta
 
 # Version string
 VERSION = "1.4"
@@ -143,7 +142,7 @@ class CareLinkClient(object):
         self.__last_api_status = resp.status_code
         try:
             user = resp.json()
-        except:
+        except Exception:
             user = None
         return user
 
@@ -159,7 +158,7 @@ class CareLinkClient(object):
         self.__last_api_status = resp.status_code
         try:
             patient = resp.json()[0]
-        except:
+        except Exception:
             patient = None
         return patient
 
@@ -183,7 +182,7 @@ class CareLinkClient(object):
         self.__last_api_status = resp.status_code
         try:
             my_data = resp.json()
-        except:
+        except Exception:
             my_data = None
         return my_data
 
@@ -212,7 +211,7 @@ class CareLinkClient(object):
         log.info("_get_access_token_payload()")
         try:
             token = token_data["access_token"]
-        except:
+        except Exception:
             return None
         try:
             payload_b64 = token.split('.')[1]
@@ -223,7 +222,7 @@ class CareLinkClient(object):
             payload_bytes = base64.b64decode(payload_b64_bytes)
             payload = payload_bytes.decode()
             payload_json = json.loads(payload)
-        except:
+        except Exception:
             return None
         return payload_json
 
@@ -231,7 +230,7 @@ class CareLinkClient(object):
         log.info("_is_token_valid()")
         try:
             token_validto = access_token_payload["exp"]
-        except:
+        except Exception:
             return False
 
         tdiff = token_validto - time.time()
@@ -268,8 +267,8 @@ class CareLinkClient(object):
         return True
 
     def init(self):
-        if self._init() == False:
-            if self._init() == False:
+        if not self._init():
+            if not self._init():
                 log.error("ERROR: unable to initialize")
                 return False
         return True

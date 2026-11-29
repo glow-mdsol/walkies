@@ -1,8 +1,6 @@
 import os
 import sys
 import json
-import queue
-import threading
 import uuid
 import pytest
 from pathlib import Path
@@ -18,7 +16,7 @@ os.environ['WALKIES_DEV_BYPASS_AUTH'] = '1'
 
 from fastapi.testclient import TestClient
 import main
-from main import app, _require_user, _user_data_dir, active_auth_attempts, GarminAuthState
+from main import app, _require_user, _user_data_dir, active_auth_attempts
 from analytics.db import (
     init_analytics_db,
     get_user_settings,
@@ -44,21 +42,21 @@ def setup_test_db():
 def test_garmin_login_immediate_success(monkeypatch, tmp_path):
     client = TestClient(app)
     user_sub = "garmin-sync-user"
-    
+
     app.dependency_overrides[_require_user] = lambda: {
         "sub": user_sub,
         "email": "garmin-test@local",
         "name": "Garmin Test User"
     }
-    
+
     main.DATA_DIR = tmp_path
-    
+
     # Mock Garmin client class
     class MockGarmin:
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email
             self.password = password
-            
+
         def login(self, *args, **kwargs):
             # No MFA triggered, just return success
             pass
@@ -76,10 +74,10 @@ def test_garmin_login_immediate_success(monkeypatch, tmp_path):
         "/api/garmin/login",
         json={"email": "test@garmin.com", "password": "secure_password"}
     )
-    
+
     assert response.status_code == 200
     assert response.json()["status"] == "success"
-    
+
     # Verify settings updated
     settings = get_user_settings(user_sub)
     assert settings is not None
@@ -88,21 +86,21 @@ def test_garmin_login_immediate_success(monkeypatch, tmp_path):
 def test_garmin_login_password_failure(monkeypatch, tmp_path):
     client = TestClient(app)
     user_sub = "garmin-bad-pwd-user"
-    
+
     app.dependency_overrides[_require_user] = lambda: {
         "sub": user_sub,
         "email": "garmin-pwd@local",
         "name": "Garmin Pwd Test User"
     }
-    
+
     main.DATA_DIR = tmp_path
-    
+
     # Mock Garmin client class simulating invalid credentials
     class MockGarminAuthFail:
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email
             self.password = password
-            
+
         def login(self, *args, **kwargs):
             raise Exception("GarminConnectAuthenticationError: Invalid credentials or password")
 
@@ -117,7 +115,7 @@ def test_garmin_login_password_failure(monkeypatch, tmp_path):
         "/api/garmin/login",
         json={"email": "wrong@garmin.com", "password": "wrong_password"}
     )
-    
+
     # Must NOT return mfa_required, must return 400 with a clear error message
     assert response.status_code == 400
     assert "Invalid Garmin email or password" in response.json()["detail"]
@@ -126,22 +124,22 @@ def test_garmin_login_password_failure(monkeypatch, tmp_path):
 def test_garmin_login_mfa_flow(monkeypatch, tmp_path):
     client = TestClient(app)
     user_sub = "garmin-mfa-user"
-    
+
     app.dependency_overrides[_require_user] = lambda: {
         "sub": user_sub,
         "email": "mfa-test@local",
         "name": "MFA Test User"
     }
-    
+
     main.DATA_DIR = tmp_path
-    
+
     # Mock Garmin client class triggering MFA callback
     class MockGarminMFA:
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email
             self.password = password
             self.prompt_mfa = kwargs.get("prompt_mfa")
-            
+
         def login(self, *args, **kwargs):
             # Trigger MFA
             if self.prompt_mfa:
@@ -162,13 +160,13 @@ def test_garmin_login_mfa_flow(monkeypatch, tmp_path):
         "/api/garmin/login",
         json={"email": "mfa@garmin.com", "password": "secure_password"}
     )
-    
+
     assert response.status_code == 200
     assert response.json()["status"] == "mfa_required"
-    
+
     # Assert auth state is saved in active attempts
     assert user_sub in active_auth_attempts
-    
+
     # 2. Submit invalid MFA code
     response_bad_mfa = client.post(
         "/api/garmin/login",
@@ -176,14 +174,14 @@ def test_garmin_login_mfa_flow(monkeypatch, tmp_path):
     )
     assert response_bad_mfa.status_code == 400
     assert "Invalid MFA code" in response_bad_mfa.json()["detail"]
-    
+
     # Trigger login request again since failed attempt cleaned up the auth state
     response_retry = client.post(
         "/api/garmin/login",
         json={"email": "mfa@garmin.com", "password": "secure_password"}
     )
     assert response_retry.json()["status"] == "mfa_required"
-    
+
     # 3. Submit valid MFA code
     response_good_mfa = client.post(
         "/api/garmin/login",
@@ -199,30 +197,30 @@ def test_garmin_login_mfa_flow(monkeypatch, tmp_path):
 def test_garmin_sync_activities(monkeypatch, tmp_path):
     client = TestClient(app)
     user_sub = "sync-user"
-    
+
     app.dependency_overrides[_require_user] = lambda: {
         "sub": user_sub,
         "email": "sync-test@local",
         "name": "Sync Test User"
     }
-    
+
     main.DATA_DIR = tmp_path
-    
+
     # 1. Set connected Garmin email in user settings
     upsert_user_settings(user_sub, {"garmin_email": "sync@garmin.com"})
-    
+
     # 2. Mock Garmin client activities list
     class MockGarminSync:
         class ActivityDownloadFormat:
             FIT = "FIT"
             ORIGINAL = "ORIGINAL"
-            
+
         def __init__(self, email, password=None, *args, **kwargs):
             self.email = email
-            
+
         def login(self, *args, **kwargs):
             pass
-            
+
         def get_activities(self, start, count):
             return [
                 {
@@ -240,7 +238,7 @@ def test_garmin_sync_activities(monkeypatch, tmp_path):
                     "startTimeGMT": "2026-08-23T15:15:30Z",
                 }
             ]
-            
+
         def download_activity(self, activity_id, dl_fmt):
             return b"dummy_fit_file_bytes"
 
@@ -261,23 +259,23 @@ def test_garmin_sync_activities(monkeypatch, tmp_path):
     # Trigger sync
     response = client.post("/api/garmin/sync")
     assert response.status_code == 200
-    
+
     data = response.json()
     assert data["status"] == "ok"
     assert len(data["imported"]) == 1
     assert uuid.UUID(data["imported"][0]["id"])
 
-    
+
     # Assert file written to disk
     user_dir = _user_data_dir(user_sub)
     date_dir = user_dir / "2026-08-23"
     walk_id = data["imported"][0]["id"]
     walk_dir = date_dir / walk_id
-    
+
     assert walk_dir.exists()
     assert (walk_dir / "activity_999888777.fit").exists()
     assert (walk_dir / "meta.json").exists()
-    
+
     # Assert meta.json contents
     meta = json.loads((walk_dir / "meta.json").read_text(encoding="utf-8"))
     assert meta["garmin_activity_id"] == "999888777"

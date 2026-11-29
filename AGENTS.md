@@ -59,6 +59,7 @@ walkies/
 │       ├── conftest.py              # Pytest fixtures and mock setup
 │       ├── test_account_deletion.py
 │       ├── test_carelink_sync.py
+│       ├── test_ci_workflow_config.py
 │       ├── test_daily_correlation.py
 │       ├── test_exercise_risk.py
 │       ├── test_garmin_auto_fetch.py
@@ -196,5 +197,7 @@ If `task` is installed:
 
 1. **Always Verify Tests**: Before committing or pushing code, run the entire test suite using `uv run pytest -v` from `backend/`. Ensure all tests pass.
 2. **Mocking External APIs**: External services (Garmin Connect, Medtronic Carelink, Google Auth) must always be mocked in unit tests (see `test_garmin_sync.py` and `test_carelink_sync.py`).
-3. **Frontend Build Verification**: Run `npm --prefix frontend run build` to ensure JSX and asset compilation succeed without syntax or packaging errors.
-4. **Data Privacy**: Never commit sensitive user files, actual Carelink CSVs with PII, Garmin login credentials, or OAuth client secrets to the Git repository.
+3. **Code Linting & Pre-Commit (`004-ci-test-workflow`)**: Run `uv run --project backend --group dev ruff check backend/` and `npm --prefix frontend run lint` (or `task lint` / `task lint:fix`). Install local auto-linting hooks via `uv run --project backend --group dev pre-commit install` (`.pre-commit-config.yaml`).
+4. **CI & Parked Deployment**: `.github/workflows/ci.yml` runs parallel `Backend Tests`, `Frontend Build`, and `Code Lint` checks on PRs to `main`, pushes to `main`, and `workflow_dispatch`. Production deployment is parked at `.github/workflows/deploy.yml.disabled` until feature complete.
+5. **Frontend Build Verification**: Run `npm --prefix frontend run build` to ensure JSX and asset compilation succeed without syntax or packaging errors.
+6. **Data Privacy**: Never commit sensitive user files, actual Carelink CSVs with PII, Garmin login credentials, or OAuth client secrets to the Git repository.

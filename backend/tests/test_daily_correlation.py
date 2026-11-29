@@ -1,6 +1,5 @@
 """Unit and contract tests for User Story 1: Daily Epochal Activity & Glycemic Correlation."""
 
-import json
 import os
 import sys
 import types
@@ -20,15 +19,11 @@ import main
 from main import app, _require_user
 from analytics.db import (
     init_analytics_db,
-    upsert_activity_epochs,
-    upsert_daily_wellness_summary,
     upsert_glycemic_events,
     upsert_user_settings,
 )
 from analytics.models.daily_correlation import (
     compute_daily_correlation,
-    detect_sensor_gaps,
-    detect_sustained_hypo_episodes,
 )
 
 

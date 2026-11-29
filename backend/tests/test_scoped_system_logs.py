@@ -118,12 +118,12 @@ def test_standard_user_db_query_isolation(seed_multi_user_logs):
     alice_logs, total_alice = query_system_logs(user_sub="user-alice")
     assert total_alice == 2
     assert len(alice_logs) == 2
-    assert all(l["user_sub"] == "user-alice" for l in alice_logs)
+    assert all(log["user_sub"] == "user-alice" for log in alice_logs)
 
     bob_logs, total_bob = query_system_logs(user_sub="user-bob")
     assert total_bob == 2
     assert len(bob_logs) == 2
-    assert all(l["user_sub"] == "user-bob" for l in bob_logs)
+    assert all(log["user_sub"] == "user-bob" for log in bob_logs)
 
 
 def test_standard_user_db_summary_scoping(seed_multi_user_logs):
@@ -178,7 +178,7 @@ def test_standard_user_api_get_logs_isolation(seed_multi_user_logs):
     assert data["is_admin"] is False
     assert data["total"] == 2
     assert len(data["logs"]) == 2
-    assert all(l["user_sub"] == "user-alice" for l in data["logs"])
+    assert all(log["user_sub"] == "user-alice" for log in data["logs"])
     assert data["summary"]["total_logs"] == 2
     assert data["summary"]["auth_issues_count"] == 1
 
@@ -198,7 +198,7 @@ def test_standard_user_api_tamper_resistance_target_user(seed_multi_user_logs):
     data = response.json()
     # Response must still be scoped strictly to Alice
     assert data["total"] == 2
-    assert all(l["user_sub"] == "user-alice" for l in data["logs"])
+    assert all(log["user_sub"] == "user-alice" for log in data["logs"])
 
 
 def test_standard_user_api_tamper_resistance_clear(seed_multi_user_logs):
@@ -263,7 +263,7 @@ def test_admin_target_user_filter(seed_multi_user_logs):
     data = response.json()
     assert data["total"] == 2
     assert len(data["logs"]) == 2
-    assert all(l["user_sub"] == "user-bob" for l in data["logs"])
+    assert all(log["user_sub"] == "user-bob" for log in data["logs"])
     assert data["summary"]["total_logs"] == 2
 
 
@@ -281,7 +281,7 @@ def test_admin_unscoped_system_log_filter(seed_multi_user_logs):
     data = response.json()
     assert data["total"] == 2
     assert len(data["logs"]) == 2
-    assert all(l["user_sub"] is None for l in data["logs"])
+    assert all(log["user_sub"] is None for log in data["logs"])
     assert data["summary"]["total_logs"] == 2
 
 
@@ -426,4 +426,4 @@ def test_auto_fetch_logs_attributed_to_standard_user():
     assert logs_resp.status_code == 200
     data = logs_resp.json()
     assert data["total"] >= 1
-    assert any("Auto-fetch Garmin skipped" in l["message"] and l["user_sub"] == "user-alice" for l in data["logs"])
+    assert any("Auto-fetch Garmin skipped" in log["message"] and log["user_sub"] == "user-alice" for log in data["logs"])

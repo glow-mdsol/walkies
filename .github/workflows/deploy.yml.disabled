@@ -1,3 +1,10 @@
+# PARKED UNTIL FEATURE COMPLETE (Spec 004-ci-test-workflow, FR-013)
+# Production deployment is intentionally disabled (both automatic and manual triggers)
+# while active feature development is underway.
+#
+# To re-enable production deployment once feature complete:
+#   git mv .github/workflows/deploy.yml.disabled .github/workflows/deploy.yml
+#
 name: Deploy Walkies to GCP
 
 on:

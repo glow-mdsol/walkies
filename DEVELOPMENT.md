@@ -220,6 +220,27 @@ task build
 # or: npm --prefix frontend run build
 ```
 
+### Code Linting & Pre-Commit Hooks
+
+Walkies enforces **ruff** (backend Python) and **ESLint 9** (frontend React/JS) in CI and locally:
+
+```bash
+# Run both linters (matches the CI Code Lint gate)
+task lint
+
+# Auto-fix backend and frontend lint issues locally
+task lint:fix
+
+# Install local auto-linting pre-commit hooks (one-time per clone)
+task pre-commit:install
+# or: uv run --project backend --group dev pre-commit install
+```
+
+### Continuous Integration & Parked Deployment
+
+- **CI Workflow (`.github/workflows/ci.yml`)**: Automatically runs three parallel, secret-free checks (`Backend Tests`, `Frontend Build`, and `Code Lint`) on pull requests to `main`, pushes to `main`, and manual dispatches.
+- **Production Deployment (`.github/workflows/deploy.yml.disabled`)**: Parked until feature complete so merges to `main` only run verification checks. Re-enable later with `git mv .github/workflows/deploy.yml.disabled .github/workflows/deploy.yml`.
+
 ---
 
 ## 8. Available Task Commands
@@ -232,6 +253,9 @@ task build
 | `task install` | Install all dependencies (`uv sync` + `npm install`) |
 | `task build` | Build production frontend bundle into `frontend/dist/` |
 | `task test` | Run backend test suite via `pytest` |
+| `task lint` | Run backend (`ruff`) and frontend (`ESLint`) linters |
+| `task lint:fix` | Auto-fix backend and frontend lint issues |
+| `task pre-commit:install` | Install local auto-linting pre-commit git hooks |
 | `task analytics:migrate` | Run database schema and analytics data migrations |
 | `task docker:up` | Build and run Docker Compose stack |
 | `task docker:down` | Stop and remove Docker Compose containers |

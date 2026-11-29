@@ -558,7 +558,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
     }
   }
 
-  const payload = data?.payload || {}
+  const payload = useMemo(() => data?.payload || {}, [data])
   const stressSummary = data?.payload?.stressAnalytics?.summary || {}
   const insulinStressSummary = data?.payload?.insulinStressEffect?.summary || {}
   const smartguardSummary = data?.payload?.smartguard?.summary || {}
