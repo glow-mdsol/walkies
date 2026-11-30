@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { getModalityMeta, getSportMeta } from '../utils/activityTypes'
 
 const today = () => new Date().toISOString().slice(0, 10)
 
@@ -10,6 +11,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
   const [name, setName] = useState('')
   const [date, setDate] = useState(today)
   const [dateSource, setDateSource] = useState(null) // 'fit' | 'garmin' | null
+  const [detectedFitMeta, setDetectedFitMeta] = useState(null)
   const [fitFile, setFitFile] = useState(null)
   const [carelinkFile, setCarelinkFile] = useState(null)
   const [gpxFile, setGpxFile] = useState(null)
@@ -38,11 +40,11 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
       const acts = data.activities || []
       setActivities(acts)
 
-      // Pre-select first unimported activity if available
-      const firstUnimported = acts.find(a => !a.already_imported && (a.activity_type === 'walking' || a.activity_type === 'hiking')) || acts[0]
+      // Pre-select first unimported activity of any sport if available
+      const firstUnimported = acts.find(a => !a.already_imported) || acts[0]
       if (firstUnimported && !selectedActivityId) {
         setSelectedActivityId(String(firstUnimported.activity_id))
-        setName(firstUnimported.name || 'Walk')
+        setName(firstUnimported.name || 'Activity')
         if (firstUnimported.date) {
           setDate(firstUnimported.date)
           setDateSource('garmin')
@@ -77,16 +79,22 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
     const file = e.target.files[0] ?? null
     setFitFile(file)
     setDateSource(null)
+    setDetectedFitMeta(null)
     if (!file) return
 
     const form = new FormData()
     form.append('file', file)
     try {
-      const res = await apiFetch('/api/walks/parse-fit-date', { method: 'POST', body: form })
+      const res = await apiFetch('/api/activities/parse-fit-date', { method: 'POST', body: form })
       if (res.ok) {
-        const { date: detected } = await res.json()
-        setDate(detected)
-        setDateSource('fit')
+        const parsed = await res.json()
+        if (parsed.date) {
+          setDate(parsed.date)
+          setDateSource('fit')
+        }
+        if (parsed.sport_type) {
+          setDetectedFitMeta(parsed)
+        }
       }
     } catch {
       // silently ignore
@@ -154,7 +162,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
         if (carelinkFile) form.append('files', carelinkFile)
         if (gpxFile) form.append('files', gpxFile)
 
-        const res = await apiFetch('/api/walks/upload', { method: 'POST', body: form })
+        const res = await apiFetch('/api/activities/upload', { method: 'POST', body: form })
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}))
           throw new Error(errData.detail || 'Upload failed')
@@ -185,7 +193,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
   return (
     <section className="card upload-card" style={{ maxWidth: '640px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <h2 style={{ margin: 0 }}>{mode === 'telemetry' ? 'Import CGM / Pump CSV' : 'Add Walk'}</h2>
+        <h2 style={{ margin: 0 }}>{mode === 'telemetry' ? 'Import CGM / Pump CSV' : 'Add Activity'}</h2>
 
         <div style={{ display: 'flex', gap: '0.35rem', background: 'var(--surface-tint)', padding: '0.2rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
           {garminEmail && (
@@ -220,7 +228,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
               fontWeight: mode === 'manual' ? 600 : 400,
             }}
           >
-            📁 Upload FIT Walk
+            📁 Upload FIT Activity
           </button>
           <button
             type="button"
@@ -243,7 +251,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
 
       {!garminEmail && (
         <div style={{ padding: '0.65rem 0.85rem', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: 'var(--radius)', fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
-          💡 <strong>Pro Tip:</strong> Connect your Garmin account in <strong>⚙ Settings</strong> to automatically browse and import your walks with a single click.
+          💡 <strong>Pro Tip:</strong> Connect your Garmin account in <strong>⚙ Settings</strong> to automatically browse and import all your recorded activities with a single click.
         </div>
       )}
 
@@ -275,7 +283,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
                 required
               />
               <span className="hint">
-                Imports 24-hour CGM readings, boluses, basal rates, carbs, and pump automation states into Daily Trends and overlapping walks.
+                Imports 24-hour CGM readings, boluses, basal rates, carbs, and pump automation states into Daily Trends and overlapping activities.
               </span>
             </div>
             <button
@@ -354,7 +362,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
                     <div>
                       <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.72rem' }}>Status</span>
                       <strong style={{ color: selectedActivity.already_imported ? '#16a34a' : 'var(--primary)' }}>
-                        {selectedActivity.already_imported ? 'Already in walks' : 'Ready to import'}
+                        {selectedActivity.already_imported ? 'Already in library' : 'Ready to import'}
                       </strong>
                     </div>
                   </div>
@@ -372,17 +380,32 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
               onChange={handleFitChange}
               required
             />
+            {detectedFitMeta && (
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.4rem' }}>
+                <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: '#f1f5f9', border: '1px solid #cbd5e1' }}>
+                  {getSportMeta(detectedFitMeta.sport_type).icon} {getSportMeta(detectedFitMeta.sport_type).label}
+                </span>
+                <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: getModalityMeta(detectedFitMeta.modality).bg, color: getModalityMeta(detectedFitMeta.modality).color, border: `1px solid ${getModalityMeta(detectedFitMeta.modality).border}` }}>
+                  {getModalityMeta(detectedFitMeta.modality).label}
+                </span>
+                {detectedFitMeta.is_indoor && (
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: '#f8fafc', border: '1px solid #cbd5e1', color: '#475569' }}>
+                    Indoor / Non-GPS
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         <div className="field">
-          <label htmlFor="walk-name">Walk Name</label>
+          <label htmlFor="walk-name">Activity Name</label>
           <input
             id="walk-name"
             type="text"
             value={name}
             onChange={e => setName(e.target.value)}
-            placeholder="e.g. Tongariro Alpine Crossing"
+            placeholder="e.g. Morning Tempo Run, Gym Strength, Hill Walk"
             required={mode === 'garmin'}
           />
         </div>
@@ -408,7 +431,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
             accept=".csv"
             onChange={e => setCarelinkFile(e.target.files[0] ?? null)}
           />
-          <span className="hint">Optional if CareLink automated sync is enabled or an existing file covers this walk</span>
+          <span className="hint">Optional if CareLink automated sync is enabled or an existing file covers this activity</span>
         </div>
 
         <div className="field">
@@ -431,7 +454,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
         >
           {uploading
             ? (mode === 'garmin' ? 'Importing from Garmin…' : 'Uploading…')
-            : (mode === 'garmin' ? 'Import Walk from Garmin' : 'Upload Walk')}
+            : (mode === 'garmin' ? 'Import Activity from Garmin' : 'Upload Activity')}
         </button>
         </>
         )}

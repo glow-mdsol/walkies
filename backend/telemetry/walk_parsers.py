@@ -26,6 +26,10 @@ def _read_s32(data: bytes, pos: int, little_endian: bool) -> int:
     return struct.unpack_from(fmt, data, pos)[0]
 
 
+def _read_s8(data: bytes, pos: int) -> int:
+    return struct.unpack_from("<b", data, pos)[0]
+
+
 def _safe_float(value: str | None) -> float | None:
     if value is None:
         return None
@@ -213,7 +217,7 @@ def _fit_start_date(data: bytes) -> str | None:
 
 def _parse_fit_records(data: bytes) -> dict:
     if len(data) < 12 or data[8:12] != b".FIT":
-        return {"points": [], "track": []}
+        return {"points": [], "track": [], "session": {}, "laps": []}
 
     header_size = data[0]
     data_size = struct.unpack_from("<I", data, 4)[0]
@@ -223,6 +227,69 @@ def _parse_fit_records(data: bytes) -> dict:
     definitions: dict[int, dict] = {}
     last_timestamp: int | None = None
     points: list[dict] = []
+    session: dict = {}
+    sport_msg: dict = {}
+    laps: list[dict] = []
+
+    def _new_record_entry(ts_val: int | None = None) -> dict:
+        return {
+            "timestamp": ts_val,
+            "lat": None,
+            "lon": None,
+            "hr": None,
+            "cadence": None,
+            "distance_m": None,
+            "speed_mps": None,
+            "power_w": None,
+            "altitude_m": None,
+            "temperature_c": None,
+        }
+
+    def _parse_record_field(entry: dict, field_num: int, field_size: int, fpos: int, little_endian: bool) -> None:
+        if field_num == 0 and field_size == 4:
+            raw = _read_s32(data, fpos, little_endian)
+            if raw != 0x7FFFFFFF:
+                entry["lat"] = raw * 180.0 / (2 ** 31)
+        elif field_num == 1 and field_size == 4:
+            raw = _read_s32(data, fpos, little_endian)
+            if raw != 0x7FFFFFFF:
+                entry["lon"] = raw * 180.0 / (2 ** 31)
+        elif field_num == 2 and field_size == 2:
+            raw = _read_u16(data, fpos, little_endian)
+            if raw != 0xFFFF:
+                entry["altitude_m"] = (raw / 5.0) - 500.0
+        elif field_num == 78 and field_size == 4:
+            raw = _read_u32(data, fpos, little_endian)
+            if raw != 0xFFFFFFFF:
+                entry["altitude_m"] = (raw / 5.0) - 500.0
+        elif field_num == 3 and field_size == 1:
+            raw = data[fpos]
+            if raw != 0xFF:
+                entry["hr"] = raw
+        elif field_num == 4 and field_size == 1:
+            raw = data[fpos]
+            if raw != 0xFF:
+                entry["cadence"] = raw
+        elif field_num == 5 and field_size == 4:
+            raw = _read_u32(data, fpos, little_endian)
+            if raw != 0xFFFFFFFF:
+                entry["distance_m"] = raw / 100.0
+        elif field_num == 6 and field_size == 2:
+            raw = _read_u16(data, fpos, little_endian)
+            if raw != 0xFFFF:
+                entry["speed_mps"] = raw / 1000.0
+        elif field_num == 73 and field_size == 4:
+            raw = _read_u32(data, fpos, little_endian)
+            if raw != 0xFFFFFFFF:
+                entry["speed_mps"] = raw / 1000.0
+        elif field_num == 7 and field_size == 2:
+            raw = _read_u16(data, fpos, little_endian)
+            if raw != 0xFFFF:
+                entry["power_w"] = raw
+        elif field_num == 13 and field_size == 1:
+            raw = _read_s8(data, fpos)
+            if raw != 0x7F:
+                entry["temperature_c"] = raw
 
     while pos < end:
         header_byte = data[pos]
@@ -234,7 +301,8 @@ def _parse_fit_records(data: bytes) -> dict:
                 break
             definition = definitions[local_num]
             fields = definition["fields"]
-            is_record = definition["global_msg_num"] == 20
+            gnum = definition["global_msg_num"]
+            is_record = gnum == 20
             compressed_offset = header_byte & 0x1F
             timestamp = None
             if last_timestamp is not None:
@@ -244,36 +312,13 @@ def _parse_fit_records(data: bytes) -> dict:
                 timestamp = candidate
                 last_timestamp = candidate
 
-            entry = {"timestamp": timestamp, "lat": None, "lon": None, "hr": None, "distance_m": None, "altitude_m": None}
+            entry = _new_record_entry(timestamp)
             for field_num, field_size, little_endian in fields:
                 if pos + field_size > end:
                     pos = end
                     break
                 if is_record:
-                    if field_num == 0 and field_size == 4:
-                        raw = _read_s32(data, pos, little_endian)
-                        if raw != 0x7FFFFFFF:
-                            entry["lat"] = raw * 180.0 / (2 ** 31)
-                    elif field_num == 1 and field_size == 4:
-                        raw = _read_s32(data, pos, little_endian)
-                        if raw != 0x7FFFFFFF:
-                            entry["lon"] = raw * 180.0 / (2 ** 31)
-                    elif field_num == 2 and field_size == 2:
-                        raw = _read_u16(data, pos, little_endian)
-                        if raw != 0xFFFF:
-                            entry["altitude_m"] = (raw / 5.0) - 500.0
-                    elif field_num == 78 and field_size == 4:
-                        raw = _read_u32(data, pos, little_endian)
-                        if raw != 0xFFFFFFFF:
-                            entry["altitude_m"] = (raw / 5.0) - 500.0
-                    elif field_num == 3 and field_size == 1:
-                        raw = data[pos]
-                        if raw != 0xFF:
-                            entry["hr"] = raw
-                    elif field_num == 5 and field_size == 4:
-                        raw = _read_u32(data, pos, little_endian)
-                        if raw != 0xFFFFFFFF:
-                            entry["distance_m"] = raw / 100.0
+                    _parse_record_field(entry, field_num, field_size, pos, little_endian)
                 pos += field_size
 
             if is_record and entry["timestamp"] is not None:
@@ -319,9 +364,14 @@ def _parse_fit_records(data: bytes) -> dict:
 
         definition = definitions[local_num]
         fields = definition["fields"]
-        is_record = definition["global_msg_num"] == 20
+        gnum = definition["global_msg_num"]
+        is_record = gnum == 20
+        is_session = gnum == 18
+        is_lap = gnum == 19
+        is_sport = gnum == 12
         timestamp = None
-        entry = {"timestamp": None, "lat": None, "lon": None, "hr": None, "distance_m": None, "altitude_m": None}
+        entry = _new_record_entry(None) if is_record else {}
+        lap_entry: dict = {} if is_lap else {}
 
         for field_num, field_size, little_endian in fields:
             if pos + field_size > end:
@@ -333,30 +383,68 @@ def _parse_fit_records(data: bytes) -> dict:
                     timestamp = raw
                     last_timestamp = raw
             elif is_record:
-                if field_num == 0 and field_size == 4:
-                    raw = _read_s32(data, pos, little_endian)
-                    if raw != 0x7FFFFFFF:
-                        entry["lat"] = raw * 180.0 / (2 ** 31)
-                elif field_num == 1 and field_size == 4:
-                    raw = _read_s32(data, pos, little_endian)
-                    if raw != 0x7FFFFFFF:
-                        entry["lon"] = raw * 180.0 / (2 ** 31)
-                elif field_num == 2 and field_size == 2:
+                _parse_record_field(entry, field_num, field_size, pos, little_endian)
+            elif is_session:
+                if field_num == 5 and field_size == 1 and data[pos] != 0xFF:
+                    session["sport_id"] = data[pos]
+                elif field_num == 6 and field_size == 1 and data[pos] != 0xFF:
+                    session["sub_sport_id"] = data[pos]
+                elif field_num == 7 and field_size == 4:
+                    raw = _read_u32(data, pos, little_endian)
+                    if raw != 0xFFFFFFFF:
+                        session["total_elapsed_time_s"] = raw / 1000.0
+                elif field_num == 9 and field_size == 4:
+                    raw = _read_u32(data, pos, little_endian)
+                    if raw != 0xFFFFFFFF:
+                        session["total_distance_m"] = raw / 100.0
+                elif field_num == 11 and field_size == 2:
                     raw = _read_u16(data, pos, little_endian)
                     if raw != 0xFFFF:
-                        entry["altitude_m"] = (raw / 5.0) - 500.0
-                elif field_num == 78 and field_size == 4:
+                        session["total_calories"] = raw
+                elif field_num == 16 and field_size == 1 and data[pos] != 0xFF:
+                    session["avg_hr"] = data[pos]
+                elif field_num == 17 and field_size == 1 and data[pos] != 0xFF:
+                    session["max_hr"] = data[pos]
+                elif field_num == 18 and field_size == 1 and data[pos] != 0xFF:
+                    session["avg_cadence"] = data[pos]
+                elif field_num == 19 and field_size == 1 and data[pos] != 0xFF:
+                    session["max_cadence"] = data[pos]
+                elif field_num == 20 and field_size == 2:
+                    raw = _read_u16(data, pos, little_endian)
+                    if raw != 0xFFFF:
+                        session["avg_power_w"] = raw
+                elif field_num == 21 and field_size == 2:
+                    raw = _read_u16(data, pos, little_endian)
+                    if raw != 0xFFFF:
+                        session["max_power_w"] = raw
+            elif is_sport:
+                if field_num == 0 and field_size == 1 and data[pos] != 0xFF:
+                    sport_msg["sport_id"] = data[pos]
+                elif field_num == 1 and field_size == 1 and data[pos] != 0xFF:
+                    sport_msg["sub_sport_id"] = data[pos]
+            elif is_lap:
+                if field_num == 2 and field_size == 4:
                     raw = _read_u32(data, pos, little_endian)
                     if raw != 0xFFFFFFFF:
-                        entry["altitude_m"] = (raw / 5.0) - 500.0
-                elif field_num == 3 and field_size == 1:
-                    raw = data[pos]
-                    if raw != 0xFF:
-                        entry["hr"] = raw
-                elif field_num == 5 and field_size == 4:
+                        lap_entry["start_time"] = (FIT_EPOCH + timedelta(seconds=raw)).isoformat()
+                elif field_num == 7 and field_size == 4:
                     raw = _read_u32(data, pos, little_endian)
                     if raw != 0xFFFFFFFF:
-                        entry["distance_m"] = raw / 100.0
+                        lap_entry["total_elapsed_time_s"] = raw / 1000.0
+                elif field_num == 9 and field_size == 4:
+                    raw = _read_u32(data, pos, little_endian)
+                    if raw != 0xFFFFFFFF:
+                        lap_entry["total_distance_m"] = raw / 100.0
+                elif field_num == 15 and field_size == 1 and data[pos] != 0xFF:
+                    lap_entry["avg_hr"] = data[pos]
+                elif field_num == 16 and field_size == 1 and data[pos] != 0xFF:
+                    lap_entry["max_hr"] = data[pos]
+                elif field_num == 19 and field_size == 2:
+                    raw = _read_u16(data, pos, little_endian)
+                    if raw != 0xFFFF:
+                        lap_entry["avg_power_w"] = raw
+                elif field_num == 23 and field_size == 1 and data[pos] != 0xFF:
+                    lap_entry["intensity"] = data[pos]
             pos += field_size
 
         if is_record and timestamp is not None:
@@ -364,6 +452,13 @@ def _parse_fit_records(data: bytes) -> dict:
             dt = FIT_EPOCH + timedelta(seconds=timestamp)
             entry["timestamp_iso"] = dt.isoformat()
             points.append(entry)
+        elif is_lap and lap_entry:
+            laps.append(lap_entry)
+
+    if "sport_id" not in session and "sport_id" in sport_msg:
+        session["sport_id"] = sport_msg["sport_id"]
+    if "sub_sport_id" not in session and "sub_sport_id" in sport_msg:
+        session["sub_sport_id"] = sport_msg["sub_sport_id"]
 
     points.sort(key=lambda p: p["timestamp"])
     track = [
@@ -371,7 +466,64 @@ def _parse_fit_records(data: bytes) -> dict:
         for p in points
         if p["lat"] is not None and p["lon"] is not None and not (abs(p["lat"]) < 1.0 and abs(p["lon"]) < 1.0)
     ]
-    return {"points": points, "track": track}
+    return {"points": points, "track": track, "session": session, "laps": laps}
+
+
+def _fit_activity_metadata(data: bytes, garmin_type_key: str | None = None) -> dict:
+    """Extract normalized sport_type, sub_sport, modality, is_indoor, and time bounds from FIT bytes."""
+    from telemetry.activity_types import (
+        classify_modality,
+        detect_is_indoor,
+        normalize_fit_sport,
+        normalize_garmin_type_key,
+    )
+
+    parsed = _parse_fit_records(data)
+    points = parsed.get("points", [])
+    track = parsed.get("track", [])
+    session = parsed.get("session", {}) or {}
+    laps = parsed.get("laps", []) or []
+
+    sport_id = session.get("sport_id")
+    sub_sport_id = session.get("sub_sport_id")
+    if sport_id is not None or sub_sport_id is not None:
+        sport_type, sub_sport = normalize_fit_sport(sport_id, sub_sport_id)
+    elif garmin_type_key:
+        sport_type, sub_sport = normalize_garmin_type_key(garmin_type_key)
+    else:
+        sport_type, sub_sport = "walking", None
+
+    # Refine generic FIT sport="other" when Garmin Connect typeKey is more specific
+    if sport_type == "other" and garmin_type_key:
+        g_sport, g_sub = normalize_garmin_type_key(garmin_type_key)
+        if g_sport != "other":
+            sport_type = g_sport
+            sub_sport = sub_sport or g_sub
+
+    distances = [p["distance_m"] for p in points if p.get("distance_m") is not None]
+    total_distance_m = session.get("total_distance_m")
+    if total_distance_m is None and distances:
+        total_distance_m = max(distances) - min(distances)
+
+    is_indoor = detect_is_indoor(sport_type, sub_sport, track=track, distance_m=total_distance_m)
+    modality_auto = classify_modality(sport_type, sub_sport, activity_points=points, laps=laps)
+
+    start_dt = datetime.fromisoformat(points[0]["timestamp_iso"]) if points else _fit_start_datetime(data)
+    end_dt = datetime.fromisoformat(points[-1]["timestamp_iso"]) if points else start_dt
+
+    return {
+        "sport_type": sport_type,
+        "sub_sport": sub_sport,
+        "modality": modality_auto,
+        "modality_auto": modality_auto,
+        "modality_override": None,
+        "modality_source": "auto",
+        "is_indoor": is_indoor,
+        "start_dt": start_dt,
+        "end_dt": end_dt,
+        "session": session,
+        "laps": laps,
+    }
 
 
 def _parse_gpx_track(gpx_path: Path) -> list[list[float]]:

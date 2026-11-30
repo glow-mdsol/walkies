@@ -16,6 +16,7 @@ from .db import (
     get_activity_epochs_for_date,
     upsert_daily_wellness_summary,
     get_daily_wellness_summary,
+    get_latest_resting_hr,
     upsert_glycemic_events,
     get_glycemic_events_for_date,
     get_glycemic_events_for_window,
@@ -33,6 +34,7 @@ from .db import (
     update_walk_id_references,
 )
 from .service import (
+    build_activity_context_fingerprint,
     daily_source_hash,
     get_or_compute_daily_analytics,
     get_or_compute_daily_range_analytics,
@@ -72,6 +74,8 @@ from .models.walk_exercise import (
     _summary_metrics,
     _ts_to_dist_km,
     _window_filter,
+    detect_paired_sessions,
+    resolve_hr_basis,
 )
 
 __all__ = [
@@ -87,6 +91,7 @@ __all__ = [
     "list_walk_analytics",
     "persist_walk_analytics",
     "refresh_walk_analytics_if_needed",
+    "build_activity_context_fingerprint",
     "daily_source_hash",
     "get_or_compute_daily_analytics",
     "get_or_compute_daily_range_analytics",
@@ -98,6 +103,7 @@ __all__ = [
     "get_activity_epochs_for_date",
     "upsert_daily_wellness_summary",
     "get_daily_wellness_summary",
+    "get_latest_resting_hr",
     "upsert_glycemic_events",
     "get_glycemic_events_for_date",
     "get_glycemic_events_for_window",
@@ -144,4 +150,6 @@ __all__ = [
     "_summary_metrics",
     "_ts_to_dist_km",
     "_window_filter",
+    "detect_paired_sessions",
+    "resolve_hr_basis",
 ]

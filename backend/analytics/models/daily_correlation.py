@@ -520,7 +520,14 @@ def compute_daily_correlation(
         },
         "activity_category_breakdown": category_breakdown,
         "linked_walks": linked_walks or [],
+        "linked_activities": linked_walks or [],
+        "paired_sessions": _daily_paired_sessions(linked_walks or []),
     }
+
+
+def _daily_paired_sessions(linked_activities: list[dict]) -> list[dict]:
+    from analytics.models.walk_exercise import detect_paired_sessions
+    return detect_paired_sessions(linked_activities, max_gap_minutes=60)
 
 
 def compute_daily_range_summary(

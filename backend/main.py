@@ -25,9 +25,11 @@ from google.oauth2 import id_token
 
 from analytics import (
     ANALYTICS_VERSION,
+    build_activity_context_fingerprint,
     create_share_link,
     delete_walk_analytics,
     get_cached_analytics_row,
+    get_latest_resting_hr,
     get_share_link,
     init_analytics_db,
     list_all_analytics_rows,
@@ -282,6 +284,19 @@ def _load_walk_meta(walk_dir: Path) -> dict:
     meta = _backfill_walk_meta(walk_dir, meta)
     files = sorted(f.name for f in walk_dir.iterdir() if f.is_file() and f.name != "meta.json")
     walk_id = meta.get("id") or walk_dir.name
+    sport_type = meta.get("sport_type") or "walking"
+    sub_sport = meta.get("sub_sport")
+    modality_auto = meta.get("modality_auto") or meta.get("modality") or "aerobic"
+    modality_override = meta.get("modality_override")
+    if modality_override:
+        modality = modality_override
+        modality_source = "override"
+    elif meta.get("modality"):
+        modality = meta.get("modality")
+        modality_source = meta.get("modality_source") or "auto"
+    else:
+        modality = "aerobic"
+        modality_source = "default"
     return {
         "id": walk_id,
         "legacy_id": meta.get("legacy_id"),
@@ -289,6 +304,14 @@ def _load_walk_meta(walk_dir: Path) -> dict:
         "name": meta.get("name", ""),
         "rating": meta.get("rating", 3),
         "start_time": meta.get("start_time"),
+        "end_time": meta.get("end_time"),
+        "sport_type": sport_type,
+        "sub_sport": sub_sport,
+        "modality": modality,
+        "modality_auto": modality_auto,
+        "modality_override": modality_override,
+        "modality_source": modality_source,
+        "is_indoor": bool(meta.get("is_indoor", False)),
         "fit_identity": meta.get("fit_identity"),
         "carelink_start_time": meta.get("carelink_start_time"),
         "carelink_end_time": meta.get("carelink_end_time"),
@@ -297,14 +320,22 @@ def _load_walk_meta(walk_dir: Path) -> dict:
     }
 
 
+_load_activity_meta = _load_walk_meta
+
+
 def _make_walk_id(date: str | None = None, fit_start_dt: datetime | None = None, name: str | None = None, date_dir: Path | None = None, user_sub: str | None = None) -> str:
     return str(uuid.uuid4())
 
 
 
+from telemetry.activity_types import (
+    CANONICAL_MODALITIES,
+    is_supported_garmin_activity,
+)
 from telemetry.walk_parsers import (
     FIT_EPOCH,
     _carelink_time_bounds,
+    _fit_activity_metadata,
     _fit_file_identity,
     _fit_start_date,
     _fit_start_datetime,
@@ -412,6 +443,7 @@ def _json_with_cache(payload: dict, request: Request, *, public: bool) -> Respon
     return JSONResponse(content=payload, headers=headers)
 
 
+@app.post("/api/activities/parse-fit-date")
 @app.post("/api/walks/parse-fit-date")
 async def parse_fit_date(file: UploadFile = File(...), user: dict = Depends(_require_user)):
     _ = user
@@ -434,7 +466,14 @@ async def parse_fit_date(file: UploadFile = File(...), user: dict = Depends(_req
     date_str = _fit_start_date(data)
     if not date_str:
         raise HTTPException(status_code=422, detail="Could not extract date from FIT file")
-    return {"date": date_str}
+    fit_meta = _fit_activity_metadata(data)
+    return {
+        "date": date_str,
+        "sport_type": fit_meta.get("sport_type"),
+        "sub_sport": fit_meta.get("sub_sport"),
+        "modality": fit_meta.get("modality"),
+        "is_indoor": bool(fit_meta.get("is_indoor", False)),
+    }
 
 
 def _prefetch_analytics_background(walk_ids: list[str], data_root: Path) -> None:
@@ -453,9 +492,22 @@ def _prefetch_analytics_background(walk_ids: list[str], data_root: Path) -> None
             pass
 
 
+@app.get("/api/activities")
 @app.get("/api/walks")
-def list_walks(background_tasks: BackgroundTasks, user: dict = Depends(_require_user)):
+def list_walks(
+    background_tasks: BackgroundTasks,
+    sport_type: Optional[str] = None,
+    modality: Optional[str] = None,
+    user: dict = Depends(_require_user),
+):
     data_root = _user_data_dir(user['sub'])
+    sport_filter = (
+        {s.strip().lower() for s in sport_type.split(",") if s.strip()}
+        if sport_type
+        else None
+    )
+    modality_filter = modality.strip().lower() if modality and modality.strip() else None
+
     walks = []
     uncached_ids: list[str] = []
     for walk_dir in _iter_walk_dirs(data_root):
@@ -467,15 +519,30 @@ def list_walks(background_tasks: BackgroundTasks, user: dict = Depends(_require_
         if needs_prefetch:
             uncached_ids.append(meta["id"])
         if cached and cached.get("analytics_version") == ANALYTICS_VERSION:
+            cached_metrics = cached.get("metrics") or {}
             meta["metrics"] = {
                 "distance_km": cached.get("distance_km"),
                 "duration_h": cached.get("duration_h"),
                 "avg_hr": cached.get("avg_hr"),
                 "bg_delta": cached.get("bg_delta"),
                 "tir_pct": cached.get("tir_pct"),
+                "avg_power_w": cached_metrics.get("avg_power_w"),
+                "avg_cadence": cached_metrics.get("avg_cadence"),
+                "avg_pace_min_km": cached_metrics.get("avg_pace_min_km"),
             }
+            if meta.get("modality_source") == "default" and cached.get("sport_type"):
+                meta["sport_type"] = cached.get("sport_type")
+                meta["sub_sport"] = cached.get("sub_sport")
+                meta["modality"] = cached.get("modality") or meta["modality"]
+                meta["is_indoor"] = bool(cached.get("is_indoor", False))
         else:
             meta["metrics"] = None
+        meta["has_cgm"] = any(walk_dir.glob("*.csv"))
+
+        if sport_filter and (meta.get("sport_type") or "walking").lower() not in sport_filter:
+            continue
+        if modality_filter and (meta.get("modality") or "aerobic").lower() != modality_filter:
+            continue
         walks.append(meta)
     if uncached_ids:
             background_tasks.add_task(_prefetch_analytics_background, uncached_ids, data_root)
@@ -483,6 +550,7 @@ def list_walks(background_tasks: BackgroundTasks, user: dict = Depends(_require_
     return walks
 
 
+@app.post("/api/activities/upload")
 @app.post("/api/walks/upload")
 async def upload_files(
     date: str = Form(...),
@@ -499,6 +567,7 @@ async def upload_files(
     fit_start_dt: datetime | None = None
     fit_end_dt: datetime | None = None
     fit_identity: str | None = None
+    fit_activity_meta: dict | None = None
     has_uploaded_carelink_csv = False
     
     MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
@@ -533,6 +602,8 @@ async def upload_files(
         
         if fit_start_dt is None and safe_filename.lower().endswith('.fit'):
             fit_start_dt, fit_end_dt = _fit_time_bounds(data)
+        if fit_activity_meta is None and safe_filename.lower().endswith('.fit'):
+            fit_activity_meta = _fit_activity_metadata(data)
         if fit_identity is None and safe_filename.lower().endswith('.fit'):
             fit_identity = _fit_file_identity(data)
         if safe_filename.lower().endswith('.csv'):
@@ -592,11 +663,20 @@ async def upload_files(
     walk_dir = date_dir / walk_id
     walk_dir.mkdir(exist_ok=False)
 
+    fit_meta_obj = fit_activity_meta or {}
     meta = {
         "id": walk_id,
         "date": date,
         "name": walk_name,
         "start_time": fit_start_dt.isoformat() if fit_start_dt is not None else None,
+        "end_time": fit_end_dt.isoformat() if fit_end_dt is not None else None,
+        "sport_type": fit_meta_obj.get("sport_type") or "walking",
+        "sub_sport": fit_meta_obj.get("sub_sport"),
+        "modality": fit_meta_obj.get("modality") or "aerobic",
+        "modality_auto": fit_meta_obj.get("modality_auto") or fit_meta_obj.get("modality") or "aerobic",
+        "modality_override": None,
+        "modality_source": "auto" if fit_activity_meta is not None else "default",
+        "is_indoor": bool(fit_meta_obj.get("is_indoor", False)),
         "fit_identity": fit_identity,
     }
     if reused_carelink is not None:
@@ -630,9 +710,19 @@ async def upload_files(
         if attached:
             reused.append("cgm_sync.csv")
 
-    return {"id": walk_id, "date": date, "uploaded": saved, "reused": reused}
+    return {
+        "id": walk_id,
+        "date": date,
+        "sport_type": meta["sport_type"],
+        "sub_sport": meta["sub_sport"],
+        "modality": meta["modality"],
+        "is_indoor": meta["is_indoor"],
+        "uploaded": saved,
+        "reused": reused,
+    }
 
 
+@app.delete("/api/activities/{walk_id}")
 @app.delete("/api/walks/{walk_id}")
 def delete_walk(walk_id: str, user: dict = Depends(_require_user)):
     data_root = _user_data_dir(user['sub'])
@@ -647,6 +737,38 @@ def delete_walk(walk_id: str, user: dict = Depends(_require_user)):
     return {"deleted": walk_id}
 
 
+def _same_day_activities_for_date(data_root: Path, target_date: str) -> list[dict]:
+    items: list[dict] = []
+    for d in _iter_walk_dirs(data_root):
+        m = _load_walk_meta(d)
+        if m.get("date") != target_date:
+            continue
+        cached = get_cached_analytics_row(m["id"])
+        cached_metrics = (cached or {}).get("metrics") or {}
+        end_time = m.get("end_time")
+        start_time = m.get("start_time")
+        if not end_time and start_time:
+            fit_files = sorted(d.glob("*.fit"))
+            if fit_files:
+                try:
+                    _st, _et = _fit_time_bounds(fit_files[0].read_bytes())
+                    if _et is not None:
+                        end_time = _et.isoformat()
+                except Exception:
+                    pass
+        items.append({
+            "id": m["id"],
+            "name": m.get("name"),
+            "start_time": start_time,
+            "end_time": end_time,
+            "duration_h": cached_metrics.get("duration_h"),
+            "sport_type": m.get("sport_type") or "walking",
+            "modality": m.get("modality") or "aerobic",
+            "bg_delta": cached_metrics.get("bg_delta"),
+        })
+    return items
+
+
 def _get_walk_analysis_data(
     walk_id: str,
     persist_analytics: bool = False,
@@ -656,9 +778,9 @@ def _get_walk_analysis_data(
     if walk_dir is None or not walk_dir.exists() or not walk_dir.is_dir():
         raise HTTPException(status_code=404, detail='Walk not found')
 
+    user_sub = data_root.name
     if not list(walk_dir.glob("*.csv")):
         try:
-            user_sub = data_root.name
             attached = attach_aligning_cgm_to_walk(
                 walk_dir=walk_dir,
                 user_sub=user_sub,
@@ -671,11 +793,23 @@ def _get_walk_analysis_data(
             logger.debug(f"Could not auto-attach CGM data to walk {walk_id}: {exc}")
 
     walk_meta = _load_walk_meta(walk_dir)
+    user_settings = get_user_settings(user_sub) or {}
+    wellness_rhr = get_latest_resting_hr(user_sub, on_or_before_date=walk_meta.get("date"))
+    same_day_acts = _same_day_activities_for_date(data_root, walk_meta.get("date") or "")
+    context_fingerprint = build_activity_context_fingerprint(
+        user_settings=user_settings,
+        wellness_resting_hr=wellness_rhr,
+        sibling_activities=same_day_acts,
+    )
+
     date, walk_name, payload, metrics, route_fingerprint, route_series = build_walk_analysis_payload(
         walk_dir=walk_dir,
         walk_meta=walk_meta,
         other_walk_dirs=_iter_walk_dirs(data_root),
         load_walk_meta_fn=_load_walk_meta,
+        user_settings=user_settings,
+        wellness_resting_hr=wellness_rhr,
+        same_day_activities=same_day_acts,
     )
     if persist_analytics:
         persist_walk_analytics(
@@ -685,6 +819,7 @@ def _get_walk_analysis_data(
             metrics,
             route_fingerprint=route_fingerprint,
             route_series=route_series,
+            context_fingerprint=context_fingerprint,
         )
     return date, walk_name, payload, metrics
 
@@ -737,6 +872,7 @@ def backfill_walk_analytics(force: bool = False, user: dict = Depends(_require_u
     }
 
 
+@app.get('/api/activities/{walk_id}/analysis-data')
 @app.get('/api/walks/{walk_id}/analysis-data')
 def walk_analysis_data(walk_id: str, request: Request, user: dict = Depends(_require_user)):
     data_root = _user_data_dir(user['sub'])
@@ -747,9 +883,15 @@ def walk_analysis_data(walk_id: str, request: Request, user: dict = Depends(_req
     settings = get_user_settings(user['sub'])
     result = {
         'walk_id': walk_id,
+        'activity_id': walk_id,
         'date': date,
         'name': walk_name,
         'rating': meta.get('rating', 3) if walk_dir else 3,
+        'sport_type': payload.get('sport_type') or meta.get('sport_type', 'walking'),
+        'sub_sport': payload.get('sub_sport') if 'sub_sport' in payload else meta.get('sub_sport'),
+        'modality': payload.get('modality') or meta.get('modality', 'aerobic'),
+        'modality_source': payload.get('modality_source') or meta.get('modality_source', 'default'),
+        'is_indoor': bool(payload.get('is_indoor', meta.get('is_indoor', False))),
         'payload': payload,
         'metrics': metrics,
         'files': files,
@@ -758,6 +900,7 @@ def walk_analysis_data(walk_id: str, request: Request, user: dict = Depends(_req
     return _json_with_cache(result, request, public=False)
 
 
+@app.get('/api/activities/{walk_id}/analysis')
 @app.get('/api/walks/{walk_id}/analysis')
 def walk_analysis(walk_id: str, request: Request, user: dict = Depends(_require_user)):
     data_root = _user_data_dir(user['sub'])
@@ -767,9 +910,15 @@ def walk_analysis(walk_id: str, request: Request, user: dict = Depends(_require_
     settings = get_user_settings(user['sub'])
     result = {
         'walk_id': walk_id,
+        'activity_id': walk_id,
         'date': date,
         'name': walk_name,
         'rating': meta.get('rating', 3) if walk_dir else 3,
+        'sport_type': payload.get('sport_type') or meta.get('sport_type', 'walking'),
+        'sub_sport': payload.get('sub_sport') if 'sub_sport' in payload else meta.get('sub_sport'),
+        'modality': payload.get('modality') or meta.get('modality', 'aerobic'),
+        'modality_source': payload.get('modality_source') or meta.get('modality_source', 'default'),
+        'is_indoor': bool(payload.get('is_indoor', meta.get('is_indoor', False))),
         'payload': payload,
         'metrics': metrics,
         'user_settings': settings,
@@ -777,6 +926,7 @@ def walk_analysis(walk_id: str, request: Request, user: dict = Depends(_require_
     return _json_with_cache(result, request, public=False)
 
 
+@app.post('/api/activities/{walk_id}/share-links')
 @app.post('/api/walks/{walk_id}/share-links')
 def create_walk_share_link(walk_id: str, user: dict = Depends(_require_user)):
     data_root = _user_data_dir(user['sub'])
@@ -795,6 +945,7 @@ def create_walk_share_link(walk_id: str, user: dict = Depends(_require_user)):
     }
 
 
+@app.get('/api/activities/{walk_id}/share-links')
 @app.get('/api/walks/{walk_id}/share-links')
 def list_walk_share_links(walk_id: str, user: dict = Depends(_require_user)):
     data_root = _user_data_dir(user['sub'])
@@ -1197,6 +1348,7 @@ def delete_account(user: dict = Depends(_require_user)):
     return {"status": "ok"}
 
 
+@app.post("/api/activities/{walk_id}/rename")
 @app.post("/api/walks/{walk_id}/rename")
 def rename_walk(
     walk_id: str,
@@ -1231,6 +1383,7 @@ def rename_walk(
     return {"status": "ok", "name": new_name}
 
 
+@app.post("/api/activities/{walk_id}/rate")
 @app.post("/api/walks/{walk_id}/rate")
 def rate_walk(
     walk_id: str,
@@ -1266,6 +1419,71 @@ def rate_walk(
         )
 
     return {"status": "ok", "rating": rating}
+
+
+@app.post("/api/activities/{walk_id}/modality")
+@app.post("/api/walks/{walk_id}/modality")
+def update_activity_modality(
+    walk_id: str,
+    payload: dict,
+    user: dict = Depends(_require_user),
+):
+    user_sub = user["sub"]
+    raw_modality = payload.get("modality") if isinstance(payload, dict) else None
+    if raw_modality is None or (isinstance(raw_modality, str) and raw_modality.strip().lower() in ("", "auto")):
+        override_val = None
+    elif isinstance(raw_modality, str) and raw_modality.strip().lower() in CANONICAL_MODALITIES:
+        override_val = raw_modality.strip().lower()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid modality '{raw_modality}'. Expected one of {list(CANONICAL_MODALITIES)} or 'auto'.",
+        )
+
+    data_root = _user_data_dir(user_sub)
+    walk_dir = _find_walk_dir(walk_id, data_root)
+    if walk_dir is None or not walk_dir.exists():
+        raise HTTPException(status_code=404, detail="Activity not found")
+
+    meta_file = walk_dir / "meta.json"
+    meta: dict = {}
+    if meta_file.exists():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+
+    modality_auto = meta.get("modality_auto") or meta.get("modality") or "aerobic"
+    if override_val is None:
+        meta["modality_override"] = None
+        meta["modality"] = modality_auto
+        meta["modality_source"] = "auto"
+    else:
+        meta["modality_override"] = override_val
+        meta["modality"] = override_val
+        meta["modality_source"] = "override"
+    meta["modality_auto"] = modality_auto
+    meta_file.write_text(json.dumps(meta), encoding="utf-8")
+
+    logger.info(
+        f"Updated activity {walk_id} modality to '{meta['modality']}' (source={meta['modality_source']})",
+        extra={"user_sub": user_sub},
+    )
+
+    _date, _name, recomputed_payload, _metrics = _get_walk_analysis_data(
+        walk_id,
+        persist_analytics=True,
+        data_root=data_root,
+    )
+    return {
+        "id": walk_id,
+        "sport_type": recomputed_payload.get("sport_type") or meta.get("sport_type", "walking"),
+        "modality": recomputed_payload.get("modality") or meta["modality"],
+        "modality_auto": recomputed_payload.get("modality_auto") or modality_auto,
+        "modality_override": recomputed_payload.get("modality_override"),
+        "modality_source": recomputed_payload.get("modality_source") or meta["modality_source"],
+        "analytics_recomputed": True,
+    }
 
 
 import queue
@@ -1940,13 +2158,13 @@ def sync_garmin_walks(
             raise HTTPException(status_code=502, detail=f"Garmin API call failed: {e}")
 
         for act in activities:
-            act_type = act.get("activityType", {}).get("typeKey")
+            if not is_supported_garmin_activity(act):
+                continue
+            act_type = act.get("activityType", {}).get("typeKey") if isinstance(act.get("activityType"), dict) else act.get("activityType")
             activity_id = act["activityId"]
             start_time_str = act.get("startTimeLocal")
 
             logger.debug(f"Evaluating Garmin activity {activity_id} ({act_type}) start time: {start_time_str}")
-            if act_type not in ("walking", "hiking"):
-                continue
 
             if not start_time_str:
                 continue
@@ -2036,6 +2254,7 @@ def sync_garmin_walks(
         "days_synced": len(sync_dates),
         "epochs_upserted": epochs_upserted,
         "imported": imported_walks,
+        "imported_activities": imported_walks,
         "walks_imported": imported_walks,
     }
 

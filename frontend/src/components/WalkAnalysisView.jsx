@@ -29,6 +29,15 @@ import {
   formatGlucoseDelta,
   formatGlucoseSlope,
 } from '../utils/glucoseUnits'
+import {
+  MODALITY_OPTIONS,
+  formatCadence,
+  formatOrderPatternLabel,
+  formatPaceMinKm,
+  formatPowerW,
+  getModalityMeta,
+  getSportMeta,
+} from '../utils/activityTypes'
 
 function buildIobFn(profile) {
   const onset_s = profile.onsetMins * 60
@@ -199,12 +208,19 @@ function BolusBarShape(props) {
   return <rect x={x} y={y} width={width} height={height} fill={fill} />
 }
 
-function hrColor(hr) {
+function hrColor(hr, hrBasis = null) {
   if (hr == null || Number.isNaN(Number(hr))) return '#5f7a96'
   const h = Number(hr)
-  if (h < 110) return '#2f6fb0'
-  if (h < 130) return '#1f8a5b'
-  if (h < 150) return '#d16a00'
+  const th = hrBasis?.thresholds_bpm
+  if (th) {
+    if (h < th.light_max) return '#2f6fb0'
+    if (h < th.vigorous_min) return '#1f8a5b'
+    if (h < th.ihe_burst_min) return '#d16a00'
+    return '#be2f2f'
+  }
+  if (h < 106) return '#2f6fb0'
+  if (h < 129) return '#1f8a5b'
+  if (h < 149) return '#d16a00'
   return '#be2f2f'
 }
 
@@ -216,7 +232,7 @@ function bgColor(bg) {
   return '#d16a00'
 }
 
-function RouteMap({ track, hourMarkers, allowBgToggle = true, initialMode = 'hr', modeKey = 'default' }) {
+function RouteMap({ track, hourMarkers, allowBgToggle = true, initialMode = 'hr', modeKey = 'default', hrBasis = null }) {
   const [mapColorMode, setMapColorMode] = useState(initialMode === 'bg' ? 'bg' : 'hr')
   const effectiveMode = allowBgToggle ? mapColorMode : 'hr'
 
@@ -318,7 +334,7 @@ function RouteMap({ track, hourMarkers, allowBgToggle = true, initialMode = 'hr'
             key={`seg-${idx}`}
             positions={seg.coords}
             pathOptions={{
-              color: effectiveMode === 'bg' ? bgColor(seg.bg) : hrColor(seg.hr),
+              color: effectiveMode === 'bg' ? bgColor(seg.bg) : hrColor(seg.hr, hrBasis),
               weight: 4,
               opacity: 0.9,
               dashArray: effectiveMode === 'bg' && seg.bg == null ? '6 6' : undefined,
@@ -340,10 +356,10 @@ function RouteMap({ track, hourMarkers, allowBgToggle = true, initialMode = 'hr'
       <div className="route-legend">
         {effectiveMode === 'hr' ? (
           <>
-            <span><i style={{ background: '#2f6fb0' }} />Easy HR</span>
-            <span><i style={{ background: '#1f8a5b' }} />Steady HR</span>
-            <span><i style={{ background: '#d16a00' }} />Hard HR</span>
-            <span><i style={{ background: '#be2f2f' }} />Peak HR</span>
+            <span><i style={{ background: '#2f6fb0' }} />Light (&lt;40% HRR)</span>
+            <span><i style={{ background: '#1f8a5b' }} />Moderate (40–59% HRR)</span>
+            <span><i style={{ background: '#d16a00' }} />Vigorous (≥60% HRR)</span>
+            <span><i style={{ background: '#be2f2f' }} />Peak / IHE (≥85% HRmax)</span>
           </>
         ) : (
           <>
@@ -427,10 +443,12 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   const [isEditingName, setIsEditingName] = useState(false)
   const [editedName, setEditedName] = useState('')
   const [rating, setRating] = useState(3)
+  const [updatingModality, setUpdatingModality] = useState(false)
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   const loadShareLinks = useCallback(() => {
     if (!walkId || shareToken || !apiFetch) return
-    apiFetch(`/api/walks/${encodeURIComponent(walkId)}/share-links`)
+    apiFetch(`/api/activities/${encodeURIComponent(walkId)}/share-links`)
       .then(async (res) => {
         if (!res.ok) {
           const payload = await res.json().catch(() => ({}))
@@ -449,20 +467,20 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
 
     const fetchPromise = shareToken
       ? fetch(`/api/share/${encodeURIComponent(shareToken)}/analysis-data`)
-      : apiFetch(`/api/walks/${encodeURIComponent(walkId)}/analysis-data`)
+      : apiFetch(`/api/activities/${encodeURIComponent(walkId)}/analysis-data`)
 
     fetchPromise
       .then(async (res) => {
         if (!res.ok) {
           const payload = await res.json().catch(() => ({}))
-          throw new Error(payload.detail || 'Failed to load walk analysis')
+          throw new Error(payload.detail || 'Failed to load activity analysis')
         }
         return res.json()
       })
       .then(setData)
-      .catch((err) => setError(err.message || 'Failed to load walk analysis'))
+      .catch((err) => setError(err.message || 'Failed to load activity analysis'))
       .finally(() => setLoading(false))
-  }, [walkId, shareToken, apiFetch])
+  }, [walkId, shareToken, apiFetch, reloadNonce])
 
   useEffect(() => {
     loadShareLinks()
@@ -558,27 +576,69 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
     }
   }
 
+  const handleModalityChange = async (nextModality) => {
+    if (!walkId || !apiFetch || shareToken) return
+    setUpdatingModality(true)
+    try {
+      const res = await apiFetch(`/api/activities/${encodeURIComponent(walkId)}/modality`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modality: nextModality }),
+      })
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}))
+        throw new Error(errPayload.detail || 'Failed to update modality')
+      }
+      setReloadNonce((n) => n + 1)
+      if (onRenamed) onRenamed()
+    } catch (err) {
+      alert(err.message || 'Failed to update modality')
+    } finally {
+      setUpdatingModality(false)
+    }
+  }
+
   const payload = data?.payload || {}
+  const sportType = payload.sport_type || data?.sport_type || 'walking'
+  const modality = payload.modality || data?.modality || 'aerobic'
+  const modalitySource = payload.modality_source || data?.modality_source || 'auto'
+  const isIndoor = Boolean(payload.is_indoor ?? data?.is_indoor)
+  const isTimeAxis = payload.xAxisMode === 'time'
+  const xKey = isTimeAxis ? 'elapsed_min' : 'distance_km'
+  const xUnit = isTimeAxis ? ' min' : ' km'
+  const formatXTick = useCallback(
+    (v) => (isTimeAxis ? `${Math.round(Number(v))}` : formatDistanceTick(v)),
+    [isTimeAxis],
+  )
+  const formatXLabel = useCallback(
+    (v) => (isTimeAxis ? `${num(v, 1)} min` : `${num(v, 2)} km`),
+    [isTimeAxis],
+  )
+
+  const hrBasis = payload.hrBasis || null
+  const hrAvailable = payload.hrAvailable !== false
+  const telemetrySummary = payload.telemetrySummary || {}
+  const pairedSessions = payload.pairedSessions || []
   const stressSummary = data?.payload?.stressAnalytics?.summary || {}
   const insulinStressSummary = data?.payload?.insulinStressEffect?.summary || {}
   const smartguardSummary = data?.payload?.smartguard?.summary || {}
   const trendRows = useMemo(() => (data?.payload?.stressTrend || []).slice(-8), [data])
 
   const activityRows = useMemo(
-    () => (payload.activity || []).filter((r) => r.distance_km != null),
-    [payload.activity],
+    () => (payload.activity || []).filter((r) => r[xKey] != null),
+    [payload.activity, xKey],
   )
   const glucoseRows = useMemo(
-    () => (payload.bg || []).filter((r) => r.distance_km != null),
-    [payload.bg],
+    () => (payload.bg || []).filter((r) => r[xKey] != null),
+    [payload.bg, xKey],
   )
   const basalRows = useMemo(
-    () => (payload.basal || []).filter((r) => r.distance_km != null),
-    [payload.basal],
+    () => (payload.basal || []).filter((r) => r[xKey] != null),
+    [payload.basal, xKey],
   )
   const bolusRows = useMemo(
-    () => (payload.bolus || []).filter((r) => r.distance_km != null),
-    [payload.bolus],
+    () => (payload.bolus || []).filter((r) => r[xKey] != null),
+    [payload.bolus, xKey],
   )
   const weatherRows = useMemo(
     () => (payload.weather || []).filter((r) => r.distance_km != null),
@@ -589,16 +649,16 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
     [payload.windProfile],
   )
   const stressRows = useMemo(
-    () => (payload.stressAnalytics?.series || []).filter((r) => r.distance_km != null),
-    [payload.stressAnalytics],
+    () => (payload.stressAnalytics?.series || []).filter((r) => r[xKey] != null),
+    [payload.stressAnalytics, xKey],
   )
   const smartguardRows = useMemo(
-    () => (payload.smartguard?.events || []).filter((r) => r.distance_km != null),
-    [payload.smartguard],
+    () => (payload.smartguard?.events || []).filter((r) => r[xKey] != null),
+    [payload.smartguard, xKey],
   )
   const smartguardMarkerRows = useMemo(
-    () => smartguardRows.filter((r) => r.distance_km != null),
-    [smartguardRows],
+    () => smartguardRows.filter((r) => r[xKey] != null),
+    [smartguardRows, xKey],
   )
   const predictedLowMarkerCount = useMemo(
     () => smartguardMarkerRows.filter((r) => r.state === 'predicted_low_suspend').length,
@@ -606,13 +666,17 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   )
   const mapTrack = payload.mapTrack || []
   const mapHourMarkers = payload.mapHourMarkers || []
+  const showGpsMap = !isIndoor && mapTrack.length > 0
 
   const glucoseChartRows = useMemo(() => {
-    const byDistance = new Map()
+    const byX = new Map()
     activityRows.forEach((row) => {
-      if (row.distance_km == null) return
-      byDistance.set(row.distance_km, {
-        distance_km: row.distance_km,
+      const k = row[xKey]
+      if (k == null) return
+      byX.set(k, {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
         timestamp: row.timestamp_iso || null,
         hr: row.hr ?? null,
         bg: null,
@@ -621,65 +685,100 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       })
     })
     glucoseRows.forEach((row) => {
-      byDistance.set(row.distance_km, {
-        distance_km: row.distance_km,
+      const k = row[xKey]
+      if (k == null) return
+      const existing = byX.get(k) || {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
         timestamp: row.timestamp || null,
         hr: null,
-        bg: row.bg,
+        bg: null,
         basal: null,
         bolus: null,
-      })
+      }
+      if (!existing.timestamp && row.timestamp) existing.timestamp = row.timestamp
+      existing.bg = row.bg
+      byX.set(k, existing)
     })
     basalRows.forEach((row) => {
-      const key = row.distance_km
-      const existing = byDistance.get(key) || { distance_km: key, timestamp: row.timestamp || null, hr: null, bg: null, basal: null, bolus: null }
+      const k = row[xKey]
+      if (k == null) return
+      const existing = byX.get(k) || {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
+        timestamp: row.timestamp || null,
+        hr: null,
+        bg: null,
+        basal: null,
+        bolus: null,
+      }
       if (!existing.timestamp && row.timestamp) existing.timestamp = row.timestamp
       existing.basal = row.rate
-      byDistance.set(key, existing)
+      byX.set(k, existing)
     })
     bolusRows.forEach((row) => {
-      const key = row.distance_km
-      const existing = byDistance.get(key) || { distance_km: key, timestamp: row.timestamp || null, hr: null, bg: null, basal: null, bolus: null }
+      const k = row[xKey]
+      if (k == null) return
+      const existing = byX.get(k) || {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
+        timestamp: row.timestamp || null,
+        hr: null,
+        bg: null,
+        basal: null,
+        bolus: null,
+      }
       if (!existing.timestamp && row.timestamp) existing.timestamp = row.timestamp
       existing.bolus = row.units
-      byDistance.set(key, existing)
+      byX.set(k, existing)
     })
-    return Array.from(byDistance.values())
+    return Array.from(byX.values())
       .map((row) => ({
         ...row,
         bg: row.bg != null ? mmolToDisplay(row.bg, glucoseUnit, bgDecimals) : null,
         bolus_display: row.bolus == null ? null : Math.min(Number(row.bolus), INSULIN_AXIS_MAX),
       }))
-      .sort((a, b) => a.distance_km - b.distance_km)
-  }, [activityRows, glucoseRows, basalRows, bolusRows, glucoseUnit, bgDecimals])
+      .sort((a, b) => a[xKey] - b[xKey])
+  }, [activityRows, glucoseRows, basalRows, bolusRows, glucoseUnit, bgDecimals, xKey])
 
   const elevationHrBgChartRows = useMemo(() => {
-    const byDistance = new Map()
+    const byX = new Map()
 
     activityRows.forEach((row) => {
-      if (row.distance_km == null) return
-      byDistance.set(row.distance_km, {
-        distance_km: row.distance_km,
+      const k = row[xKey]
+      if (k == null) return
+      byX.set(k, {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
         altitude_m: row.altitude_m ?? null,
+        power_w: row.power_w ?? null,
         hr: row.hr ?? null,
         bg: null,
       })
     })
 
     glucoseRows.forEach((row) => {
-      if (row.distance_km == null) return
-      const existing = byDistance.get(row.distance_km) || {
-        distance_km: row.distance_km,
+      const k = row[xKey]
+      if (k == null) return
+      const existing = byX.get(k) || {
+        [xKey]: k,
+        distance_km: row.distance_km ?? null,
+        elapsed_min: row.elapsed_min ?? null,
         altitude_m: null,
+        power_w: null,
         hr: null,
         bg: null,
       }
       existing.bg = row.bg != null ? mmolToDisplay(row.bg, glucoseUnit, bgDecimals) : null
-      byDistance.set(row.distance_km, existing)
+      byX.set(k, existing)
     })
 
-    return Array.from(byDistance.values()).sort((a, b) => a.distance_km - b.distance_km)
-  }, [activityRows, glucoseRows, glucoseUnit, bgDecimals])
+    return Array.from(byX.values()).sort((a, b) => a[xKey] - b[xKey])
+  }, [activityRows, glucoseRows, glucoseUnit, bgDecimals, xKey])
 
   const glucoseInsulinChartRows = useMemo(() => {
     if (!glucoseChartRows.length) return []
@@ -837,6 +936,16 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   )
 
   const distanceDomain = useMemo(() => {
+    if (isTimeAxis) {
+      if (payload.chartTimeStart != null && payload.chartTimeEnd != null) {
+        return [payload.chartTimeStart, payload.chartTimeEnd]
+      }
+      return buildDistanceDomain([
+        ...activityRows.map((row) => row.elapsed_min),
+        ...glucoseChartRows.map((row) => row.elapsed_min),
+        ...stressRows.map((row) => row.elapsed_min),
+      ])
+    }
     if (payload.chartDistanceStart != null && payload.chartDistanceEnd != null) {
       return [payload.chartDistanceStart, payload.chartDistanceEnd]
     }
@@ -847,7 +956,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       ...weatherChartRows.map((row) => row.distance_km),
       ...stressRows.map((row) => row.distance_km),
     ])
-  }, [payload.chartDistanceStart, payload.chartDistanceEnd, activityRows, glucoseChartRows, weatherChartRows, stressRows])
+  }, [isTimeAxis, payload.chartTimeStart, payload.chartTimeEnd, payload.chartDistanceStart, payload.chartDistanceEnd, activityRows, glucoseChartRows, weatherChartRows, stressRows])
 
   const distanceTicks = useMemo(() => buildDistanceTicks(distanceDomain), [distanceDomain])
 
@@ -942,10 +1051,12 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   }
 
   const walkTitle = data.name || data.date || walkId
+  const sportMeta = getSportMeta(sportType)
+  const modalityMeta = getModalityMeta(modality)
 
-  const distStr = metrics.distance_km != null ? `${fmt(metrics.distance_km, 2)} km` : null
+  const distStr = metrics.distance_km != null && Number(metrics.distance_km) > 0.05 ? `${fmt(metrics.distance_km, 2)} km` : null
   const durStr = metrics.duration_h != null ? `${fmt(metrics.duration_h, 1)} h` : null
-  const subtitleParts = [data.date, distStr, durStr].filter(Boolean)
+  const subtitleParts = [data.date, distStr, durStr, isIndoor ? 'Indoor / Non-GPS' : null].filter(Boolean)
 
   const createShareLink = async () => {
     if (!walkId) return
@@ -1052,6 +1163,114 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
           </div>
         )}
         <p className="analysis-subtitle">{subtitleParts.join(' · ')}</p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              padding: '0.18rem 0.55rem',
+              borderRadius: '999px',
+              background: '#f1f5f9',
+              border: '1px solid #cbd5e1',
+              color: '#1e293b',
+            }}
+          >
+            {sportMeta.icon} {sportMeta.label}
+          </span>
+          {!shareToken ? (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                padding: '0.12rem 0.5rem',
+                borderRadius: '999px',
+                background: modalityMeta.bg,
+                border: `1px solid ${modalityMeta.border}`,
+                color: modalityMeta.color,
+              }}
+              title="Click to override physiological modality classification"
+            >
+              <span>Modality:</span>
+              <select
+                aria-label="Override activity modality"
+                value={payload.modality_override || modality}
+                disabled={updatingModality}
+                onChange={(e) => handleModalityChange(e.target.value)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: modalityMeta.color,
+                  fontWeight: 700,
+                  fontSize: '0.78rem',
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                {MODALITY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value} style={{ color: '#1e293b' }}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              {modalitySource === 'override' && <span style={{ fontSize: '0.7rem', opacity: 0.8 }}>(manual)</span>}
+            </label>
+          ) : (
+            <span
+              style={{
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                padding: '0.18rem 0.55rem',
+                borderRadius: '999px',
+                background: modalityMeta.bg,
+                border: `1px solid ${modalityMeta.border}`,
+                color: modalityMeta.color,
+              }}
+            >
+              {modalityMeta.label}
+            </span>
+          )}
+          {isIndoor && (
+            <span
+              style={{
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                padding: '0.16rem 0.55rem',
+                borderRadius: '999px',
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+                color: '#475569',
+              }}
+            >
+              🏠 Indoor / Non-GPS ({isTimeAxis ? 'Time Axis' : 'Distance Axis'})
+            </span>
+          )}
+          {hrBasis && hrAvailable && (
+            <span
+              style={{
+                fontSize: '0.74rem',
+                padding: '0.16rem 0.55rem',
+                borderRadius: '999px',
+                background: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                color: '#166534',
+              }}
+              title={`Karvonen %HRR basis: Max HR ${hrBasis.hr_max} bpm (${hrBasis.hr_max_source}), Resting HR ${hrBasis.hr_rest} bpm (${hrBasis.hr_rest_source})`}
+            >
+              ❤️ HRR {hrBasis.hr_rest}–{hrBasis.hr_max} bpm ({hrBasis.hr_max_source === 'user_max_hr' ? 'user max' : hrBasis.hr_max_source === 'age_tanaka' ? 'Tanaka age' : 'default'}, {hrBasis.hr_rest_source === 'wellness_sync' ? 'Garmin rest' : hrBasis.hr_rest_source === 'user_resting_hr' ? 'user rest' : 'default rest'})
+            </span>
+          )}
+        </div>
+        {!hrAvailable && (
+          <p className="hint" style={{ marginTop: '0.4rem', color: '#92400e' }}>
+            ⚠️ Heart-rate telemetry was not recorded for this activity; %HRR intensity zones and HR-based decoupling are unavailable.
+          </p>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.35rem' }}>
           <span className="analysis-subtitle" style={{ fontSize: '0.9rem' }}>Rating:</span>
           <div style={{ display: 'inline-flex', gap: '0.15rem' }}>
@@ -1135,6 +1354,26 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
         )}
       </section>
 
+      {pairedSessions.length > 0 && (
+        <section className="card" style={{ borderLeft: '4px solid #7c3aed', background: '#faf5ff' }}>
+          <h2 style={{ color: '#5b21b6', marginBottom: '0.4rem' }}>🔗 Paired Back-to-Back Exercise Sequence</h2>
+          {pairedSessions.map((pair, idx) => (
+            <div key={idx} style={{ fontSize: '0.88rem', color: '#3b0764', marginBottom: idx < pairedSessions.length - 1 ? '0.6rem' : 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.25rem' }}>
+                <strong style={{ background: '#ede9fe', padding: '0.15rem 0.55rem', borderRadius: '999px' }}>
+                  {formatOrderPatternLabel(pair.order_pattern)}
+                </strong>
+                <span>{pair.first_name} → {pair.second_name} ({pair.gap_minutes} min gap)</span>
+                {pair.combined_bg_delta_mmol != null && (
+                  <strong>Combined BG Δ: {formatGlucoseDelta(pair.combined_bg_delta_mmol, glucoseUnit)}</strong>
+                )}
+              </div>
+              <p style={{ margin: 0, fontSize: '0.83rem', color: '#4c1d95' }}>{pair.clinical_note}</p>
+            </div>
+          ))}
+        </section>
+      )}
+
       {hasCGM && (
         <div className="analysis-tabs home-tabs">
           <button className={`home-tab ${analysisTab === 'general' ? 'home-tab--active' : ''}`} onClick={() => setAnalysisTab('general')} type="button">
@@ -1149,84 +1388,118 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       {analysisTab === 'general' ? (
         <>
           <section className="analysis-stats-grid">
-            <Stat label="Distance" value={fmt(metrics.distance_km, 2, ' km')} />
+            {metrics.distance_km != null && Number(metrics.distance_km) > 0.05 && (
+              <Stat label="Distance" value={fmt(metrics.distance_km, 2, ' km')} />
+            )}
             <Stat label="Duration" value={fmt(metrics.duration_h, 2, ' h')} />
-            <Stat label="Average HR" value={fmt(metrics.avg_hr, 0, ' bpm')} />
-            <Stat
-              label="Weather stress"
-              value={`${fmt(metrics.weather_stress_score, 0)}${metrics.weather_stress_band ? ` (${metrics.weather_stress_band})` : ''}`}
-            />
+            {telemetrySummary.avg_pace_min_km != null && (sportType === 'running' || sportType === 'walking' || sportType === 'hiking') && (
+              <Stat label="Avg Pace" value={formatPaceMinKm(telemetrySummary.avg_pace_min_km)} />
+            )}
+            {telemetrySummary.avg_power_w != null && (
+              <Stat label="Avg / Peak Power" value={`${formatPowerW(telemetrySummary.avg_power_w)}${telemetrySummary.max_power_w != null ? ` / ${formatPowerW(telemetrySummary.max_power_w)}` : ''}`} />
+            )}
+            {telemetrySummary.avg_cadence != null && (
+              <Stat label="Avg Cadence" value={formatCadence(telemetrySummary.avg_cadence, telemetrySummary.cadence_unit)} />
+            )}
+            <Stat label="Average HR" value={hrAvailable ? fmt(metrics.avg_hr, 0, ' bpm') : 'Unavailable'} />
+            {showGpsMap && (
+              <Stat
+                label="Weather stress"
+                value={`${fmt(metrics.weather_stress_score, 0)}${metrics.weather_stress_band ? ` (${metrics.weather_stress_band})` : ''}`}
+              />
+            )}
           </section>
 
-          <ChartCard
-            title="Route Map"
-            description="Shows the GPS route of the walk, coloured by heart-rate intensity, with hourly position markers where available."
-            empty={!mapTrack.length ? 'No route map data available.' : null}
-          >
-            <RouteMap track={mapTrack} hourMarkers={mapHourMarkers} allowBgToggle={false} modeKey="general" />
-          </ChartCard>
+          {showGpsMap && (
+            <ChartCard
+              title="Route Map"
+              description="Shows the GPS route of the activity, coloured by personalized %HRR intensity, with hourly position markers where available."
+              empty={!mapTrack.length ? 'No route map data available.' : null}
+            >
+              <RouteMap track={mapTrack} hourMarkers={mapHourMarkers} allowBgToggle={false} modeKey="general" hrBasis={hrBasis} />
+            </ChartCard>
+          )}
 
           <section className="analysis-chart-grid">
             <ChartCard
               title="Activity Timeline"
-              description="Plots altitude and heart rate against distance so you can see how terrain and effort changed across the walk."
+              description={
+                isTimeAxis
+                  ? 'Plots heart rate (and power when available) against elapsed time for this indoor/non-GPS session.'
+                  : 'Plots altitude and heart rate against distance so you can see how terrain and effort changed across the activity.'
+              }
               empty={!activityRows.length ? 'No activity series available.' : null}
             >
               <ResponsiveContainer width="100%" height={290}>
-                <LineChart data={activityRows} syncId="distanceSync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
+                <LineChart data={activityRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
-                  <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
-                  <YAxis yAxisId="alt" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit="m" />
+                  <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
+                  <YAxis
+                    yAxisId="alt"
+                    orientation="left"
+                    width={DISTANCE_LEFT_Y_WIDTH}
+                    tickFormatter={(v) => num(v, 0)}
+                    unit={isTimeAxis && telemetrySummary.avg_power_w != null ? ' W' : 'm'}
+                  />
                   <YAxis yAxisId="hr" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" bpm" />
                   <Tooltip
-                    labelFormatter={(v) => `${num(v, 2)} km`}
+                    labelFormatter={formatXLabel}
                     formatter={(value, name) => {
                       if (value == null || Number.isNaN(Number(value))) return ['n/a', name]
                       if (name === 'HR') return [`${num(value, 0)} bpm`, name]
+                      if (name === 'Power') return [`${num(value, 0)} W`, name]
                       if (name === 'Altitude') return [`${num(value, 0)} m`, name]
                       return [value, name]
                     }}
                   />
                   <Legend />
-                  <Line yAxisId="alt" type="monotone" dataKey="altitude_m" name="Altitude" stroke="#5a6f85" dot={false} strokeWidth={2} />
-                  <Line yAxisId="hr" type="monotone" dataKey="hr" name="HR" stroke="#ef5b0c" dot={false} strokeWidth={2} />
+                  {isTimeAxis && telemetrySummary.avg_power_w != null ? (
+                    <Line yAxisId="alt" type="monotone" dataKey="power_w" name="Power" stroke="#2563eb" dot={false} strokeWidth={2} />
+                  ) : !isTimeAxis ? (
+                    <Line yAxisId="alt" type="monotone" dataKey="altitude_m" name="Altitude" stroke="#5a6f85" dot={false} strokeWidth={2} />
+                  ) : null}
+                  {hrAvailable && (
+                    <Line yAxisId="hr" type="monotone" dataKey="hr" name="HR" stroke="#ef5b0c" dot={false} strokeWidth={2} />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard
-              title="Weather Along Route"
-              description="Shows temperature, apparent temperature, wind speed, and headwind exposure over the course of the route."
-              empty={!weatherChartRows.length ? 'No weather points available.' : null}
-            >
-              <ResponsiveContainer width="100%" height={290}>
-                <ComposedChart data={weatherChartRowsSmoothed} syncId="distanceSync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
-                  <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
-                  <YAxis yAxisId="temp" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} domain={['dataMin - 1', 'dataMax + 1']} tickFormatter={(v) => num(v, 1)} unit="°C" />
-                  <YAxis yAxisId="wind" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 1)} unit=" km/h" />
-                  <Tooltip labelFormatter={(v) => `${num(v, 2)} km`} />
-                  <Legend />
-                  <Line yAxisId="temp" type="monotone" dataKey="temp_c" name="Temp" stroke="#007f8a" dot={false} connectNulls strokeWidth={2.6} />
-                  <Line yAxisId="temp" type="monotone" dataKey="apparent_c" name="Apparent" stroke="#7b8ea2" dot={false} connectNulls strokeDasharray="5 4" strokeWidth={1.8} />
-                  <Bar yAxisId="wind" dataKey="wind_kph" name="Wind" fill="rgba(239,91,12,0.45)" barSize={8} />
-                  <Line yAxisId="wind" type="monotone" dataKey="headwind_kph" name="Headwind" stroke="#c64200" dot={false} strokeWidth={2} />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </ChartCard>
+            {showGpsMap && (
+              <ChartCard
+                title="Weather Along Route"
+                description="Shows temperature, apparent temperature, wind speed, and headwind exposure over the course of the route."
+                empty={!weatherChartRows.length ? 'No weather points available.' : null}
+              >
+                <ResponsiveContainer width="100%" height={290}>
+                  <ComposedChart data={weatherChartRowsSmoothed} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                    <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
+                    <YAxis yAxisId="temp" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} domain={['dataMin - 1', 'dataMax + 1']} tickFormatter={(v) => num(v, 1)} unit="°C" />
+                    <YAxis yAxisId="wind" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 1)} unit=" km/h" />
+                    <Tooltip labelFormatter={(v) => `${num(v, 2)} km`} />
+                    <Legend />
+                    <Line yAxisId="temp" type="monotone" dataKey="temp_c" name="Temp" stroke="#007f8a" dot={false} connectNulls strokeWidth={2.6} />
+                    <Line yAxisId="temp" type="monotone" dataKey="apparent_c" name="Apparent" stroke="#7b8ea2" dot={false} connectNulls strokeDasharray="5 4" strokeWidth={1.8} />
+                    <Bar yAxisId="wind" dataKey="wind_kph" name="Wind" fill="rgba(239,91,12,0.45)" barSize={8} />
+                    <Line yAxisId="wind" type="monotone" dataKey="headwind_kph" name="Headwind" stroke="#c64200" dot={false} strokeWidth={2} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </ChartCard>
+            )}
 
             <ChartCard
               title="Stress and Decoupling"
-              description="Compares observed heart rate with expected heart rate and highlights the residual gap as a proxy for physiological strain."
+              description={`Compares observed heart rate with expected heart rate (${payload.stressAnalytics?.mode === 'power' ? 'power regression' : payload.stressAnalytics?.mode === 'hr_drift' ? 'indoor HR-drift baseline' : 'effort regression'}) as a proxy for physiological strain.`}
               empty={!stressRows.length ? 'No stress analytics series available.' : null}
             >
               <ResponsiveContainer width="100%" height={290}>
-                <LineChart data={stressRows} syncId="distanceSync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
+                <LineChart data={stressRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
-                  <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
+                  <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
                   <YAxis yAxisId="hr" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" bpm" />
                   <YAxis yAxisId="res" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 1)} unit=" bpm" />
-                  <Tooltip labelFormatter={(v) => `${num(v, 2)} km`} />
+                  <Tooltip labelFormatter={formatXLabel} />
                   <Legend />
                   <Line yAxisId="hr" type="monotone" dataKey="hr" name="Observed HR" stroke="#ef5b0c" dot={false} strokeWidth={2} />
                   <Line yAxisId="hr" type="monotone" dataKey="expected_hr" name="Expected HR" stroke="#5f7a96" dot={false} strokeDasharray="5 4" strokeWidth={2} />
@@ -1329,31 +1602,43 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             )}
           </section>
 
-          <ChartCard
-            title="Route Map"
-            description="Shows the GPS route with both heart-rate and glucose colouring modes."
-            empty={!mapTrack.length ? 'No route map data available.' : null}
-          >
-            <RouteMap track={mapTrack} hourMarkers={mapHourMarkers} allowBgToggle modeKey="diabetes" />
-          </ChartCard>
+          {showGpsMap && (
+            <ChartCard
+              title="Route Map"
+              description="Shows the GPS route with both personalized %HRR and glucose colouring modes."
+              empty={!mapTrack.length ? 'No route map data available.' : null}
+            >
+              <RouteMap track={mapTrack} hourMarkers={mapHourMarkers} allowBgToggle modeKey="diabetes" hrBasis={hrBasis} />
+            </ChartCard>
+          )}
 
           <section className="analysis-chart-grid">
             <ChartCard
-              title="Elevation, HR, and BG"
-              description="Combines altitude, heart rate, and glucose so you can spot where climbs and effort coincide with glucose movement."
-              empty={!elevationHrBgChartRows.length || !elevationHrBgChartRows.some((row) => row.bg != null) ? 'No combined elevation/HR/BG points available.' : null}
+              title={isTimeAxis ? 'Heart Rate and BG (Time Axis)' : 'Elevation, HR, and BG'}
+              description={
+                isTimeAxis
+                  ? 'Combines heart rate (and power when available) with blood glucose over elapsed time.'
+                  : 'Combines altitude, heart rate, and glucose so you can spot where climbs and effort coincide with glucose movement.'
+              }
+              empty={!elevationHrBgChartRows.length || !elevationHrBgChartRows.some((row) => row.bg != null) ? 'No combined effort/HR/BG points available.' : null}
             >
               <ResponsiveContainer width="100%" height={290}>
-                <LineChart data={elevationHrBgChartRows} syncId="distanceSync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
+                <LineChart data={elevationHrBgChartRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
-                  <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
-                  <YAxis yAxisId="alt" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" m" />
+                  <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
+                  <YAxis yAxisId="alt" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit={isTimeAxis && telemetrySummary.avg_power_w != null ? ' W' : ' m'} />
                   <YAxis yAxisId="hr" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" bpm" />
                   <YAxis yAxisId="bg" orientation="right" width={0} hide tickFormatter={(v) => num(v, bgDecimals)} unit={` ${glucoseUnit}`} />
-                  <Tooltip labelFormatter={(v) => `${num(v, 2)} km`} />
+                  <Tooltip labelFormatter={formatXLabel} />
                   <Legend />
-                  <Line yAxisId="alt" type="monotone" dataKey="altitude_m" name="Altitude" stroke="#5a6f85" dot={false} strokeWidth={2} connectNulls />
-                  <Line yAxisId="hr" type="monotone" dataKey="hr" name="HR" stroke="#ef5b0c" dot={false} strokeWidth={2} connectNulls />
+                  {isTimeAxis && telemetrySummary.avg_power_w != null ? (
+                    <Line yAxisId="alt" type="monotone" dataKey="power_w" name="Power (W)" stroke="#2563eb" dot={false} strokeWidth={2} connectNulls />
+                  ) : !isTimeAxis ? (
+                    <Line yAxisId="alt" type="monotone" dataKey="altitude_m" name="Altitude" stroke="#5a6f85" dot={false} strokeWidth={2} connectNulls />
+                  ) : null}
+                  {hrAvailable && (
+                    <Line yAxisId="hr" type="monotone" dataKey="hr" name="HR" stroke="#ef5b0c" dot={false} strokeWidth={2} connectNulls />
+                  )}
                   <Line yAxisId="bg" type="monotone" dataKey="bg" name={`BG (${glucoseUnit})`} stroke="#7d00b8" dot={false} strokeWidth={2} connectNulls />
                 </LineChart>
               </ResponsiveContainer>
@@ -1463,24 +1748,24 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
           <ResponsiveContainer width="100%" height={290}>
             <ComposedChart
               data={glucoseInsulinChartRows}
-              syncId="distanceSync"
+              syncId="activitySync"
               syncMethod="value"
               margin={DISTANCE_CHART_MARGIN}
               onMouseMove={(state) => {
-                if (state?.activePayload?.[0]?.payload?.distance_km != null) {
-                  setActiveDistance(state.activePayload[0].payload.distance_km)
+                if (state?.activePayload?.[0]?.payload?.[xKey] != null) {
+                  setActiveDistance(state.activePayload[0].payload[xKey])
                 }
               }}
               onMouseLeave={() => setActiveDistance(null)}
             >
               <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
-              <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
+              <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
               <YAxis yAxisId="bg" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, bgDecimals)} unit={` ${glucoseUnit}`} />
               {hasInsulin && (
                 <YAxis yAxisId="ins" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} domain={[0, INSULIN_AXIS_MAX]} tickFormatter={(v) => num(v, 1)} unit=" U/h" />
               )}
               <Tooltip
-                labelFormatter={(v) => `${num(v, 2)} km`}
+                labelFormatter={formatXLabel}
                 formatter={(value, name, item) => {
                   if (name === 'Bolus') {
                     return [`${num(item?.payload?.bolus, 1)} U`, name]
@@ -1505,9 +1790,11 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                       ? '#1f8a5b'
                       : '#7b8ea2'
                 const dash = state === 'predicted_low_suspend' ? '1 0' : '5 4'
+                const markerX = row[xKey]
+                const proximity = isTimeAxis ? 2.0 : 0.08
                 const showPredictedLabel = state === 'predicted_low_suspend' && (
                   predictedLowMarkerCount <= 3
-                  || (activeDistance != null && Math.abs(Number(row.distance_km) - Number(activeDistance)) <= 0.08)
+                  || (activeDistance != null && Math.abs(Number(markerX) - Number(activeDistance)) <= proximity)
                 )
                 const label = state === 'predicted_low_suspend'
                   && showPredictedLabel
@@ -1522,7 +1809,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                 return (
                   <ReferenceLine
                     key={`smartguard-marker-${idx}`}
-                    x={row.distance_km}
+                    x={markerX}
                     yAxisId="ins"
                     stroke={stroke}
                     strokeWidth={1.7}
@@ -1643,8 +1930,9 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               <table className="trend-table">
                 <thead>
                   <tr>
-                    <th>HR Zone</th>
-                    <th>Minutes</th>
+                    <th>%HRR Zone</th>
+                    <th>BPM Range</th>
+                    <th>Minutes (% Time)</th>
                     <th>BG Volatility ({glucoseUnit})</th>
                     <th>Slope / h</th>
                   </tr>
@@ -1652,8 +1940,9 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                 <tbody>
                   {intensityRows.map((row) => (
                     <tr key={row.zone || 'zone'}>
-                      <td>{row.zone || 'n/a'}</td>
-                      <td>{fmt(row.minutes, 0)}</td>
+                      <td>{row.label || row.zone || 'n/a'}</td>
+                      <td>{row.bpm_range || '—'}</td>
+                      <td>{fmt(row.minutes, 1)}{row.pct_time != null ? ` (${fmt(row.pct_time, 0)}%)` : ''}</td>
                       <td>{fmt(row.bg_std_display, bgSlopeDecimals)}</td>
                       <td>{formatGlucoseSlope(row.bg_slope_per_hour, glucoseUnit)}</td>
                     </tr>
@@ -1721,8 +2010,14 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
         <h2>{hasInsulin ? "Glucose Risk Profile" : "Glucose Response"}</h2>
         {riskProfile ? (
           <>
+            {riskProfile.modality_summary && (
+              <div style={{ marginBottom: '0.75rem', padding: '0.6rem 0.8rem', borderRadius: '6px', background: modalityMeta.bg, borderLeft: `3px solid ${modalityMeta.color}`, fontSize: '0.85rem', color: '#1e293b' }}>
+                <strong style={{ color: modalityMeta.color }}>{modalityMeta.label} Modality Context:</strong>{' '}
+                {riskProfile.modality_summary}
+              </div>
+            )}
             <div className="analysis-summary-row">
-              <span>Pre-walk BG:</span>
+              <span>Pre-activity BG:</span>
               {riskProfile.prewalk.bg_at_start != null ? (
                 hasInsulin ? (
                   <strong style={{
@@ -1920,56 +2215,35 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
         ) : <p className="empty">No post-walk BG data in telemetry export for this period.</p>}
       </section>
 
-      {/* Next Walk Preparation */}
-      {hasInsulin && riskProfile?.nextWalk && (
+      {/* Next Activity Preparation */}
+      {hasInsulin && (riskProfile?.nextActivity || riskProfile?.nextWalk) && (() => {
+        const guide = riskProfile.nextActivity || riskProfile.nextWalk
+        return (
         <section className="card">
-          <h2>Next Walk Preparation</h2>
-          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-            Evidence-based guidance derived from this walk (Riddell et al. 2017, PMID 28126459; Scott et al. 2021; Zaharieva et al. 2020).
+          <h2>Next Activity Preparation ({modalityMeta.label})</h2>
+          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '0.6rem' }}>
+            Evidence-based retrospective notes tailored to <strong>{modalityMeta.label}</strong> exercise (Riddell et al. 2017 &amp; 2023 T1DEXI; Parent et al. 2024; Scott et al. 2021; Zaharieva et al. 2020).
           </p>
+          {riskProfile.disclaimer && (
+            <p style={{ fontSize: '0.76rem', color: '#64748b', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: '6px', padding: '0.45rem 0.7rem', marginBottom: '1rem' }}>
+              ℹ️ {riskProfile.disclaimer}
+            </p>
+          )}
           <div style={{ display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
             <div style={{ padding: '0.9rem 1rem', background: 'rgba(31,138,91,0.06)', borderRadius: '6px', borderLeft: '3px solid #1f8a5b' }}>
-              <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.6rem', color: '#1f8a5b' }}>Before the walk</h3>
+              <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.6rem', color: '#1f8a5b' }}>Before the activity</h3>
               <ul style={{ paddingLeft: '1.2rem', fontSize: '0.87rem', lineHeight: 1.65, margin: 0 }}>
-                <li>Target BG <strong>{formatGlucose(riskProfile.nextWalk.target_bg_range[0], glucoseUnit, false)}–{formatGlucose(riskProfile.nextWalk.target_bg_range[1], glucoseUnit)}</strong> at walk start</li>
-                <li>Reduce basal by <strong>{riskProfile.nextWalk.basal_reduction_pct}%</strong> starting <strong>{riskProfile.nextWalk.basal_timing_min} min</strong> before</li>
-                <li>If taking a pre-walk bolus, reduce by <strong>{riskProfile.nextWalk.bolus_reduction_pct}%</strong> (intensity: <em style={{ textTransform: 'capitalize' }}>{riskProfile.nextWalk.intensity}</em>)</li>
-                <li>Prepare ~<strong>{riskProfile.nextWalk.carbs_per_hour_g} g carbs/h</strong>{riskProfile.nextWalk.total_carbs_g ? ` (~${riskProfile.nextWalk.total_carbs_g} g total based on duration)` : ''}</li>
+                <li>Target BG <strong>{formatGlucose(guide.target_bg_range[0], glucoseUnit, false)}–{formatGlucose(guide.target_bg_range[1], glucoseUnit)}</strong> at activity start</li>
+                {guide.basal_reduction_pct != null && (
+                  <li>Reduce basal by <strong>{guide.basal_reduction_pct}%</strong> starting <strong>{guide.basal_timing_min} min</strong> before</li>
+                )}
+                {guide.bolus_reduction_pct != null && (
+                  <li>If taking a pre-activity bolus, reduce by <strong>{guide.bolus_reduction_pct}%</strong> (intensity: <em style={{ textTransform: 'capitalize' }}>{guide.intensity}</em>)</li>
+                )}
+                <li>Prepare ~<strong>{guide.carbs_per_hour_g} g carbs/h</strong>{guide.total_carbs_g ? ` (~${guide.total_carbs_g} g total based on duration)` : ''}</li>
               </ul>
-              {/* E-02: Riddell intensity-reduction reference table */}
-              <table style={{ marginTop: '0.8rem', width: '100%', fontSize: '0.8rem', borderCollapse: 'collapse' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                    <th style={{ textAlign: 'left', paddingBottom: '0.25rem', fontWeight: 600 }}>Intensity</th>
-                    <th style={{ textAlign: 'center', paddingBottom: '0.25rem', fontWeight: 600 }}>Bolus ↓</th>
-                    <th style={{ textAlign: 'center', paddingBottom: '0.25rem', fontWeight: 600 }}>Basal ↓</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    { label: 'Light', bolus: 25, basal: 50 },
-                    { label: 'Moderate', bolus: 50, basal: 65 },
-                    { label: 'Vigorous', bolus: 75, basal: 80 },
-                  ].map(({ label, bolus, basal }) => {
-                    const active = riskProfile.nextWalk.intensity?.toLowerCase() === label.toLowerCase()
-                    return (
-                      <tr key={label} style={{
-                        background: active ? 'rgba(31,138,91,0.12)' : 'transparent',
-                        fontWeight: active ? 700 : 400,
-                      }}>
-                        <td style={{ padding: '0.2rem 0.3rem' }}>{label}{active ? ' ★' : ''}</td>
-                        <td style={{ textAlign: 'center', padding: '0.2rem 0.3rem' }}>{bolus}%</td>
-                        <td style={{ textAlign: 'center', padding: '0.2rem 0.3rem' }}>{basal}%</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-              <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.4rem', marginBottom: 0 }}>
-                Riddell et al. 2017, Table 3
-              </p>
             </div>
-            {(hasClosedLoop || hasPump) && riskProfile.nextWalk.cl_temp_target_mmol && (
+            {(hasClosedLoop || hasPump) && guide.cl_temp_target_mmol && (
               <div style={{ padding: '0.9rem 1rem', background: 'rgba(8,114,184,0.06)', borderRadius: '6px', borderLeft: '3px solid #0872b8' }}>
                 <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.6rem', color: '#0872b8' }}>
                   Closed-loop / SmartGuard — temp target
@@ -1977,14 +2251,12 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                 <ul style={{ paddingLeft: '1.2rem', fontSize: '0.87rem', lineHeight: 1.65, margin: 0 }}>
                   <li>
                     Raise CL target to{' '}
-                    <strong>{riskProfile.nextWalk.cl_temp_target_mmol} mmol/L ({riskProfile.nextWalk.cl_temp_target_mgdl} mg/dL)</strong>{' '}
+                    <strong>{guide.cl_temp_target_mmol} mmol/L ({guide.cl_temp_target_mgdl} mg/dL)</strong>{' '}
                     in closed-loop / SmartGuard settings
                   </li>
+                  <li>Set <strong>{guide.cl_temp_start_min_before} min before</strong> starting activity</li>
                   <li>
-                    Set <strong>{riskProfile.nextWalk.cl_temp_start_min_before} min before</strong> starting activity
-                  </li>
-                  <li>
-                    Cancel when BG returns to your normal range (<strong>≤ {formatGlucose(riskProfile.nextWalk.target_bg_range[1], glucoseUnit)}</strong>) after the walk
+                    Cancel when BG returns to your normal range (<strong>≤ {formatGlucose(guide.target_bg_range[1], glucoseUnit)}</strong>) after the activity
                   </li>
                 </ul>
                 <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.6rem', marginBottom: 0 }}>
@@ -1993,23 +2265,45 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               </div>
             )}
             <div style={{ padding: '0.9rem 1rem', background: 'rgba(10,143,143,0.06)', borderRadius: '6px', borderLeft: '3px solid #0a8f8f' }}>
-              <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.6rem', color: '#0a8f8f' }}>After the walk</h3>
+              <h3 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.6rem', color: '#0a8f8f' }}>After the activity</h3>
               <ul style={{ paddingLeft: '1.2rem', fontSize: '0.87rem', lineHeight: 1.65, margin: 0 }}>
                 <li>Check BG immediately and every <strong>15 min</strong> for first hour</li>
                 <li>
                   If BG &lt; {formatGlucose(8.0, glucoseUnit)}: take <strong>15–20 g fast carbs</strong>{' '}
-                  <span style={{ fontWeight: 400 }}>(mixed glucose + fructose — sports drink or fruit — restores liver glycogen faster than pure glucose for the same gram count; Scott et al. 2021)</span>
+                  <span style={{ fontWeight: 400 }}>(mixed glucose + fructose restores liver glycogen faster; Scott et al. 2021)</span>
                 </li>
-                <li>Reduce bolus at first recovery meal by ~<strong>{riskProfile.nextWalk.recovery_bolus_reduction_pct}%</strong></li>
-                <li>Reduce basal by <strong>20%</strong> for <strong>{riskProfile.nextWalk.recovery_basal_reduction_h} h</strong> post-walk</li>
-                {/* E-02: bedtime snack guidance for light-to-moderate intensity (Riddell 2017 Table 3) */}
-                {(riskProfile.nextWalk.intensity === 'light' || riskProfile.nextWalk.intensity === 'moderate') && (
-                  <li>Bedtime snack of <strong>~0.4 g carbs/kg</strong> body weight to reduce nocturnal hypo risk (Riddell et al. 2017)</li>
+                {guide.recovery_bolus_reduction_pct != null && (
+                  <li>Reduce bolus at first recovery meal by ~<strong>{guide.recovery_bolus_reduction_pct}%</strong></li>
+                )}
+                {guide.recovery_basal_reduction_h != null && (
+                  <li>Consider reducing overnight basal by <strong>20%</strong> for <strong>{guide.recovery_basal_reduction_h} h</strong> post-activity</li>
+                )}
+                <li>
+                  Bedtime recovery snack:{' '}
+                  {guide.bedtime_recovery_carbs_g != null ? (
+                    <><strong>~{guide.bedtime_recovery_carbs_g} g carbs</strong> ({guide.bedtime_recovery_formula}, {guide.weight_kg} kg)</>
+                  ) : (
+                    <><strong>{guide.bedtime_recovery_formula}</strong> (enter body weight in Settings for gram estimate)</>
+                  )}
+                </li>
+                {guide.endurance_refuel_g_per_h && (
+                  <li>Extended endurance refuelling: <strong>{guide.endurance_refuel_g_per_h}</strong></li>
                 )}
                 <li>Set CGM <strong>low alarm</strong> overnight</li>
               </ul>
             </div>
           </div>
+        </section>
+        )
+      })()}
+
+      {!hasInsulin && riskProfile?.nextActivity?.regimen_guidance && (
+        <section className="card">
+          <h2>Activity Glycemic Context ({modalityMeta.label})</h2>
+          <p style={{ fontSize: '0.88rem', marginBottom: '0.5rem' }}>{riskProfile.nextActivity.regimen_guidance}</p>
+          {riskProfile.disclaimer && (
+            <p style={{ fontSize: '0.76rem', color: '#64748b', margin: 0 }}>ℹ️ {riskProfile.disclaimer}</p>
+          )}
         </section>
       )}
 

@@ -1,12 +1,15 @@
 # Walkies
 
-**Walkies** is an open-source web application designed for individuals with diabetes across all regimens (**Closed-Loop AID Pumps** such as MiniMed 780G and Tandem Control-IQ, **Standard Insulin Pumps**, **Multiple Daily Injections / MDI**, and **Non-Insulin / Lifestyle therapy**, as well as **Non-Diabetic CGM users**) and Garmin GPS sport watch users who hike and walk.
+**Walkies** is an open-source web application designed for individuals with diabetes across all regimens (**Closed-Loop AID Pumps** such as MiniMed 780G and Tandem Control-IQ, **Standard Insulin Pumps**, **Multiple Daily Injections / MDI**, and **Non-Insulin / Lifestyle therapy**, as well as **Non-Diabetic CGM users**) and wearable users across **multi-sport activities** (walking, hiking, running, cycling, strength/resistance training, HIIT, swimming, rowing, yoga, and indoor non-GPS sessions).
 
-The platform aligns and visualizes both **per-walk GPS/activity performance metrics** (heart rate, pace, elevation profile, distance) and **24-hour / multi-day Garmin intraday step and activity epochs (`15-minute` buckets)** with physiological and glycemic signals (continuous blood glucose from Medtronic CareLink, Dexcom Share/Clarity, and Tandem t:connect, basal deliveries, bolus timing, closed-loop automation, and active insulin-on-board).
+The platform aligns and visualizes both **per-activity performance metrics** (heart rate, personalized `%HRR` zones, pace, cadence, power, elevation profile, outdoor distance or indoor elapsed-time axes) and **24-hour / multi-day Garmin intraday step and activity epochs (`15-minute` buckets)** with physiological and glycemic signals (continuous blood glucose from Medtronic CareLink, Dexcom Share/Clarity, and Tandem t:connect, basal deliveries, bolus timing, closed-loop automation, and active insulin-on-board).
 
 ---
 
 ## Key Features
+
+- **Multi-Sport Activity Support & Indoor Non-GPS Parity**: Imports all recorded Garmin exercise sports (`session`/`sport`/`lap`/power/cadence FIT parsing), automatically classifies physiological modality (`aerobic`, `interval`, `resistance`, `mixed`) with 2-click manual overrides and library filtering, renders time-axis charts (`elapsed_min`) and power/HR-drift decoupling for indoor workouts without GPS, and detects back-to-back paired sessions (`<= 60 min`, e.g., resistance before aerobic).
+- **Personalized Heart Rate Reserve (`%HRR`) & Weight-Based Recovery**: Replaces generic HR defaults with ACSM Karvonen `%HRR` intensity zones using user-configured `max_hr` (or Tanaka `208 - 0.7 × age`), manual or Garmin-synced `resting_hr`, and optional `weight_kg` for concrete `0.4 g/kg` bedtime recovery carbohydrate estimates (Scott et al., 2021).
 
 - **24-Hour & Multi-Day Epochal Activity Correlation**: Ingests 15-minute Garmin intraday step counts, active time, heart rate, and activity classifications (`sedentary`, `walking`, `running`, `cycling`, `generic`) and correlates them with 24-hour CGM traces, IOB, and 1–2 hour post-activity lag glucose changes across 1-day, 7-day, 14-day, and 30-day rolling windows.
 - **Multi-Track Distance Alignment**: Synchronizes Garmin GPS and biometric tracks with CGM and insulin pump data along route distance, while deduplicating recorded FIT walks from intraday step epochs so steps are never double-counted.

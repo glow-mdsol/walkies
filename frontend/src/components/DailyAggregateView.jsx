@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
+  formatOrderPatternLabel,
+  getModalityMeta,
+  getSportMeta,
+} from '../utils/activityTypes'
+import {
   ComposedChart,
   Bar,
   Line,
@@ -841,54 +846,95 @@ export default function DailyAggregateView({
             </section>
           )}
 
-          {/* Linked Recorded GPS Walks */}
+          {/* Paired Back-to-Back Sessions Callout (<= 60 min) */}
+          {dailyData.paired_sessions?.length > 0 && (
+            <section className="card" style={{ padding: '1rem 1.25rem', borderLeft: '4px solid #7c3aed', background: '#faf5ff' }}>
+              <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '0.98rem', color: '#5b21b6' }}>
+                🔗 Paired Exercise Sequence Detected
+              </h3>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                {dailyData.paired_sessions.map((pair, idx) => (
+                  <div key={idx} style={{ fontSize: '0.86rem', color: '#3b0764' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.2rem' }}>
+                      <strong style={{ background: '#ede9fe', padding: '0.15rem 0.5rem', borderRadius: '999px' }}>
+                        {formatOrderPatternLabel(pair.order_pattern)}
+                      </strong>
+                      <span>
+                        {pair.first_name} → {pair.second_name} ({pair.gap_minutes} min gap)
+                      </span>
+                      {pair.combined_bg_delta_mmol != null && (
+                        <span style={{ fontWeight: 600 }}>
+                          Combined BG Δ: {formatGlucoseDelta(pair.combined_bg_delta_mmol, unit)}
+                        </span>
+                      )}
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.82rem', color: '#4c1d95' }}>{pair.clinical_note}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Linked Recorded Activities */}
           {dailyData.linked_walks?.length > 0 && (
             <section className="card" style={{ padding: '1rem 1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                  Linked GPS Walks ({dailyData.linked_walks.length})
+                  Linked Activities ({dailyData.linked_walks.length})
                 </h3>
                 <span className="hint" style={{ fontSize: '0.8rem' }}>
                   ✓ Steps deduplicated with 15-min Garmin wellness epochs
                 </span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {dailyData.linked_walks.map((w) => (
-                  <div
-                    key={w.id}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '0.6rem 0.85rem',
-                      background: 'var(--surface-tint)',
-                      borderRadius: 'var(--radius)',
-                    }}
-                  >
-                    <div>
-                      <strong>{w.name || 'Recorded Walk'}</strong>
-                      {w.distance_km != null && (
-                        <span style={{ marginLeft: '0.75rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                          {Number(w.distance_km).toFixed(2)} km
+                {dailyData.linked_walks.map((w) => {
+                  const sMeta = getSportMeta(w.sport_type)
+                  const mMeta = getModalityMeta(w.modality)
+                  return (
+                    <div
+                      key={w.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '0.6rem 0.85rem',
+                        background: 'var(--surface-tint)',
+                        borderRadius: 'var(--radius)',
+                        gap: '0.5rem',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 600, padding: '0.12rem 0.45rem', borderRadius: '999px', background: '#f1f5f9', border: '1px solid #cbd5e1' }}>
+                          {sMeta.icon} {sMeta.label}
                         </span>
-                      )}
-                      {w.tir_pct != null && (
-                        <span style={{ marginLeft: '0.75rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                          TIR: {Number(w.tir_pct).toFixed(0)}%
+                        <span style={{ fontSize: '0.72rem', fontWeight: 600, padding: '0.12rem 0.45rem', borderRadius: '999px', background: mMeta.bg, color: mMeta.color, border: `1px solid ${mMeta.border}` }}>
+                          {mMeta.shortLabel}
                         </span>
+                        <strong>{w.name || 'Recorded Activity'}</strong>
+                        {w.distance_km != null && Number(w.distance_km) > 0.05 && (
+                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                            {Number(w.distance_km).toFixed(2)} km
+                          </span>
+                        )}
+                        {w.tir_pct != null && (
+                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                            TIR: {Number(w.tir_pct).toFixed(0)}%
+                          </span>
+                        )}
+                      </div>
+                      {onSelectWalk && !shareToken && (
+                        <button
+                          className="btn-secondary"
+                          onClick={() => onSelectWalk(w.id)}
+                          style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
+                        >
+                          Inspect Activity →
+                        </button>
                       )}
                     </div>
-                    {onSelectWalk && !shareToken && (
-                      <button
-                        className="btn-secondary"
-                        onClick={() => onSelectWalk(w.id)}
-                        style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
-                      >
-                        Inspect GPS Walk →
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </section>
           )}
@@ -977,7 +1023,7 @@ export default function DailyAggregateView({
                     <th style={{ padding: '0.5rem' }}>Mean BG ({unit})</th>
                     <th style={{ padding: '0.5rem' }}>TIR (%)</th>
                     <th style={{ padding: '0.5rem' }}>Hypos</th>
-                    <th style={{ padding: '0.5rem' }}>Walks</th>
+                    <th style={{ padding: '0.5rem' }}>Activities</th>
                   </tr>
                 </thead>
                 <tbody>

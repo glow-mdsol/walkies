@@ -35,6 +35,10 @@ export const DEFAULT_USER_SETTINGS = {
   auto_fetch_garmin: true,
   max_auto_fetch_days: 30,
   is_admin: false,
+  age: '',
+  max_hr: '',
+  resting_hr: '',
+  weight_kg: '',
 }
 
 export const INSULIN_TEMPLATES = [
@@ -256,11 +260,47 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
   }
 
   const handleSave = async () => {
-    setSaving(true)
     setError(null)
     setSaved(false)
+
+    // Client-side physiological bounds validation
+    const parseOptNum = (val) => (val === '' || val === null || val === undefined ? null : Number(val))
+    const ageVal = parseOptNum(form.age)
+    const maxHrVal = parseOptNum(form.max_hr)
+    const restHrVal = parseOptNum(form.resting_hr)
+    const weightVal = parseOptNum(form.weight_kg)
+
+    if (ageVal !== null && (!Number.isInteger(ageVal) || ageVal < 5 || ageVal > 110)) {
+      setError('Age must be a whole number between 5 and 110 years.')
+      return
+    }
+    if (maxHrVal !== null && (!Number.isInteger(maxHrVal) || maxHrVal < 100 || maxHrVal > 230)) {
+      setError('Max Heart Rate must be a whole number between 100 and 230 bpm.')
+      return
+    }
+    if (restHrVal !== null && (!Number.isInteger(restHrVal) || restHrVal < 30 || restHrVal > 120)) {
+      setError('Resting Heart Rate must be a whole number between 30 and 120 bpm.')
+      return
+    }
+    if (weightVal !== null && (!Number.isFinite(weightVal) || weightVal < 15 || weightVal > 300)) {
+      setError('Body Weight must be between 15 and 300 kg.')
+      return
+    }
+    const effectiveMaxHr = maxHrVal ?? (ageVal !== null ? Math.round(208 - 0.7 * ageVal) : 175)
+    if (restHrVal !== null && effectiveMaxHr - restHrVal < 20) {
+      setError(`Resting Heart Rate (${restHrVal} bpm) must be at least 20 bpm below Max Heart Rate (${effectiveMaxHr} bpm).`)
+      return
+    }
+
+    setSaving(true)
     try {
-      await onSave(form)
+      await onSave({
+        ...form,
+        age: ageVal,
+        max_hr: maxHrVal,
+        resting_hr: restHrVal,
+        weight_kg: weightVal,
+      })
       setSaved(true)
     } catch (err) {
       setError(err.message || 'Failed to save settings')
@@ -853,6 +893,82 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
           </>
         )}
 
+        {/* Physiological Profile Section (%HRR Zones & Weight-Based Recovery) */}
+        <h3 className="setup-section-title" style={{ marginTop: '1.5rem' }}>
+          Physiological Profile (Heart Rate Reserve Zones &amp; Recovery)
+        </h3>
+        <p className="hint" style={{ marginBottom: '0.85rem' }}>
+          Used to compute personalized ACSM Karvonen %HRR intensity zones (Light &lt;40%, Moderate 40–59%, Vigorous ≥60%) and weight-based recovery carbohydrate guidance (Scott et al., 2021). Saving changes recalculates activity analytics automatically.
+        </p>
+
+        <FieldRow
+          label="Age (years)"
+          hint="Optional (5–110). Used for Tanaka HRmax estimate (208 − 0.7 × age) if Max HR is blank."
+        >
+          <input
+            type="number"
+            className="setup-text-input"
+            min={5}
+            max={110}
+            step={1}
+            placeholder="e.g. 38"
+            value={form.age ?? ''}
+            onChange={(e) => updateRoot('age', e.target.value)}
+            style={{ maxWidth: '160px' }}
+          />
+        </FieldRow>
+
+        <FieldRow
+          label="Max Heart Rate (bpm)"
+          hint="Optional (100–230). Observed peak HR takes precedence over age-estimated HRmax."
+        >
+          <input
+            type="number"
+            className="setup-text-input"
+            min={100}
+            max={230}
+            step={1}
+            placeholder="e.g. 185"
+            value={form.max_hr ?? ''}
+            onChange={(e) => updateRoot('max_hr', e.target.value)}
+            style={{ maxWidth: '160px' }}
+          />
+        </FieldRow>
+
+        <FieldRow
+          label="Resting Heart Rate Override (bpm)"
+          hint="Optional (30–120). Leave blank to automatically use your recent Garmin daily wellness resting HR."
+        >
+          <input
+            type="number"
+            className="setup-text-input"
+            min={30}
+            max={120}
+            step={1}
+            placeholder="Auto from Garmin"
+            value={form.resting_hr ?? ''}
+            onChange={(e) => updateRoot('resting_hr', e.target.value)}
+            style={{ maxWidth: '160px' }}
+          />
+        </FieldRow>
+
+        <FieldRow
+          label="Body Weight (kg)"
+          hint="Optional (15–300). Calculates concrete gram targets for post-exercise recovery (0.4 g/kg bedtime snack)."
+        >
+          <input
+            type="number"
+            className="setup-text-input"
+            min={15}
+            max={300}
+            step={0.5}
+            placeholder="e.g. 75"
+            value={form.weight_kg ?? ''}
+            onChange={(e) => updateRoot('weight_kg', e.target.value)}
+            style={{ maxWidth: '160px' }}
+          />
+        </FieldRow>
+
         {/* Garmin Connect Sync Section */}
             {/* Form Action buttons */}
             <div className="setup-actions">
@@ -867,7 +983,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
               <div style={{ marginTop: '3rem', paddingTop: '2rem', borderTop: '1px solid rgba(190, 47, 47, 0.25)' }}>
                 <h3 style={{ color: '#be2f2f', fontSize: '1.05rem', fontWeight: 700, marginBottom: '0.5rem', textTransform: 'none', letterSpacing: 'normal' }}>Danger Zone</h3>
                 <p className="hint" style={{ marginBottom: '1.2rem', color: 'var(--text-muted)' }}>
-                  Permanently delete your account, clinical configurations, and all uploaded walking/CGM telemetry data. This action is irreversible.
+                  Permanently delete your account, clinical configurations, and all uploaded activity/CGM telemetry data. This action is irreversible.
                 </p>
                 <button
                   className="btn-danger"
@@ -886,7 +1002,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
         {activeTab === 'garmin' && (
           <div style={{ padding: '0.5rem 0' }}>
             <p className="hint" style={{ marginBottom: '1.5rem' }}>
-              Link your Garmin account to fetch walking & hiking activities automatically. Credentials are only used in-memory during sync setup and never stored in the database.
+              Link your Garmin account to automatically sync all recorded exercise activities (walks, hikes, runs, rides, strength, HIIT, indoor sessions) and 15-minute intraday wellness epochs. Credentials are only used in-memory during sync setup and never stored in the database.
             </p>
 
             {garminStatus === 'connected' ? (
