@@ -598,7 +598,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
     }
   }
 
-  const payload = data?.payload || {}
+  const payload = useMemo(() => data?.payload || {}, [data])
   const sportType = payload.sport_type || data?.sport_type || 'walking'
   const modality = payload.modality || data?.modality || 'aerobic'
   const modalitySource = payload.modality_source || data?.modality_source || 'auto'

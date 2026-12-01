@@ -12,7 +12,6 @@ os.environ['ANALYTICS_DB_URL'] = f"sqlite:///{TEST_DB_FILE.as_posix()}"
 os.environ['WALKIES_DEV_BYPASS_AUTH'] = '1'
 
 from fastapi.testclient import TestClient
-import main
 from main import app, _require_user, _user_data_dir
 from analytics.db import (
     init_analytics_db,
@@ -30,10 +29,10 @@ def setup_test_db():
             TEST_DB_FILE.unlink()
         except OSError:
             pass
-            
+
     init_analytics_db()
     yield
-    
+
     if TEST_DB_FILE.exists():
         try:
             TEST_DB_FILE.unlink()
@@ -43,13 +42,13 @@ def setup_test_db():
 def test_delete_account_api():
     client = TestClient(app)
     user_sub = "account-delete-user"
-    
+
     app.dependency_overrides[_require_user] = lambda: {
         "sub": user_sub,
         "email": "delete-test@local",
         "name": "Delete Test User"
     }
-    
+
     try:
         # 1. Populate settings
         settings = {
@@ -60,11 +59,11 @@ def test_delete_account_api():
             "carb_ratios": {"default": 5.0},
         }
         upsert_user_settings(user_sub, settings)
-        
+
         # 2. Add some walks and share links
         walk_id = "2026-07-10-delete-walk"
         create_share_link("test-token-123", user_sub, walk_id, "2026-07-10T12:00:00Z")
-        
+
         # Mock walk analytics row
         walk_meta = {
             "id": walk_id,
@@ -90,7 +89,7 @@ def test_delete_account_api():
             metrics=metrics,
             summary=summary
         )
-        
+
         # 3. Setup fake walk directory on disk
         user_dir = _user_data_dir(user_sub)
         walk_dir = user_dir / walk_id
@@ -98,18 +97,18 @@ def test_delete_account_api():
         # Create a mock file
         (walk_dir / "activity.fit").write_text("dummy fit contents")
         (walk_dir / "meta.json").write_text('{"id": "2026-07-10-delete-walk", "date": "2026-07-10", "name": "Test Walk"}')
-        
+
         # Verify setups exist
         assert get_user_settings(user_sub) is not None
         assert get_share_link("test-token-123") is not None
         assert user_dir.exists()
         assert walk_dir.exists()
-        
+
         # 4. Perform DELETE request to api
         res = client.delete("/api/user/account")
         assert res.status_code == 200
         assert res.json() == {"status": "ok"}
-        
+
         # 5. Assert all data deleted
         # Settings should be gone
         assert get_user_settings(user_sub) is None
@@ -117,7 +116,7 @@ def test_delete_account_api():
         assert get_share_link("test-token-123") is None
         # Disk directory should be deleted
         assert not user_dir.exists()
-        
+
     finally:
         app.dependency_overrides.clear()
         # Ensure clean up of mock directories in case assertions failed

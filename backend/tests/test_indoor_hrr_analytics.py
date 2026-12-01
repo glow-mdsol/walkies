@@ -24,7 +24,6 @@ from analytics.db import (
     get_cached_analytics_row,
     init_analytics_db,
     upsert_daily_wellness_summary,
-    upsert_user_settings,
 )
 from analytics.models.walk_exercise import (
     _detect_ihe_bursts,

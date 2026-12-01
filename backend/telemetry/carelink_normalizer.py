@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Any
 
 from .common import normalize_glucose_to_mmol, normalize_timestamp_utc
 

@@ -15,6 +15,11 @@ dependencies = [
 ]
 
 [dependency-groups]
+dev = [
+    "ruff>=0.11.0",
+    "pre-commit>=4.0.0",
+    "pyyaml>=6.0.0",
+]
 # Tooling for extracting, summarising and compacting the reference PDFs in
 # ../sources into a reviewable digest (see `sources_review` / `task sources:digest`).
 # Not needed to run the web app. The `anthropic` SDK is only used by the optional
@@ -24,3 +29,15 @@ sources = [
     "pypdf>=7.2.0",
     "anthropic>=2.14.0",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = ["data", ".venv", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["E402"]

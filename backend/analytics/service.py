@@ -289,7 +289,6 @@ def daily_source_hash(
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint for a day's telemetry inputs and clinical settings."""
     import json
-    from datetime import date, timedelta
 
     settings = user_settings or {}
     fingerprint_obj = {

@@ -1,6 +1,5 @@
 """Unit and API contract tests for User Story 2: Direct Multi-Provider CGM & Insulin Telemetry Ingestion."""
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -20,7 +19,6 @@ from analytics.db import (
     get_glycemic_events_for_date,
     get_user_settings,
     init_analytics_db,
-    upsert_user_settings,
 )
 import telemetry.dexcom_client as dexcom_mod
 

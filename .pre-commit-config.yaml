@@ -1,0 +1,23 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+        files: ^(\.github/workflows/.*\.ya?ml|\.pre-commit-config\.yaml|Taskfile\.yml|docker-compose\.yml)$
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: ruff-check-fix
+        name: Backend Python lint & auto-fix (ruff)
+        entry: uv run --project backend --group dev ruff check --fix
+        language: system
+        files: ^backend/.*\.py$
+        pass_filenames: true
+
+      - id: eslint-fix
+        name: Frontend JS/JSX lint & auto-fix (ESLint)
+        entry: node frontend/node_modules/eslint/bin/eslint.js --config frontend/eslint.config.js --fix
+        language: system
+        files: ^frontend/src/.*\.(js|jsx)$
+        pass_filenames: true

@@ -14,7 +14,7 @@ os.environ['WALKIES_DEV_BYPASS_AUTH'] = '1'
 
 from fastapi.testclient import TestClient
 import main
-from main import app, _require_user, _user_data_dir, _find_walk_dir, _load_walk_meta
+from main import app, _require_user, _user_data_dir, _find_walk_dir
 from analytics.db import (
     init_analytics_db,
     upsert_walk_analytics,
@@ -83,10 +83,10 @@ def test_new_walk_upload_assigns_uuid(monkeypatch, tmp_path):
     assert response.status_code == 200
     data = response.json()
     new_walk_id = data["id"]
-    
+
     # Assert generated ID is a valid UUID
     assert is_valid_uuid(new_walk_id)
-    
+
     user_dir = _user_data_dir(user_sub)
     walk_dir = user_dir / "2026-08-25" / new_walk_id
     assert walk_dir.exists()
@@ -161,7 +161,7 @@ def test_migrate_existing_walks_to_uuids(tmp_path):
     # Find the new directories
     date_dir_1 = user_dir / "2026-08-20"
     date_dir_2 = user_dir / "2026-08-21"
-    
+
     new_subdirs_1 = [d for d in date_dir_1.iterdir() if d.is_dir()]
     assert len(new_subdirs_1) == 1
     new_dir_1 = new_subdirs_1[0]

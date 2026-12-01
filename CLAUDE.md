@@ -25,7 +25,14 @@ uv run pytest tests/test_rate_walk.py -v  # run single test file
 
 # Frontend Build / Linting
 npm --prefix frontend run build      # verify frontend JSX/Vite production build
+npm --prefix frontend run lint       # run ESLint on frontend JS/JSX
+uv run --project backend --group dev ruff check backend/   # run ruff on backend Python
+task lint                            # run both backend and frontend linters
+task lint:fix                        # auto-fix backend and frontend lint issues
+task pre-commit:install              # install local auto-linting pre-commit hooks
 ```
+
+CI runs `Backend Tests`, `Frontend Build`, and `Code Lint` in `.github/workflows/ci.yml`; production deployment is parked at `.github/workflows/deploy.yml.disabled` until feature complete.
 
 The Vite proxy forwards `/api` to `:8000`, so no CORS issues in dev.
 

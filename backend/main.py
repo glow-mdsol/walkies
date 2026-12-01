@@ -1,20 +1,15 @@
 import json
-import csv
 import hashlib
 import math
 import os
 import re
 import secrets
 import shutil
-import struct
 import time
-import urllib.parse
-import urllib.request
 import uuid
 from datetime import date as date_type, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
-import xml.etree.ElementTree as ET
 
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,15 +33,12 @@ from analytics import (
     persist_walk_analytics,
     refresh_walk_analytics_if_needed,
     revoke_share_link,
-    upsert_share_link,
     get_user_settings,
     upsert_user_settings,
     delete_user_data,
-    insert_system_log,
     query_system_logs,
     get_logs_summary,
     clear_system_logs,
-    update_walk_id_references,
     migrate_walk_ids_to_uuids,
     WalkiesDBLogHandler,
     log_system_event,
@@ -54,11 +46,8 @@ from analytics import (
     get_or_compute_daily_analytics,
     get_or_compute_daily_range_analytics,
     upsert_activity_epochs,
-    get_activity_epochs_for_date,
     upsert_daily_wellness_summary,
-    get_daily_wellness_summary,
     upsert_glycemic_events,
-    get_glycemic_events_for_date,
     get_glycemic_events_for_window,
     get_provider_coverage,
     upsert_provider_coverage,
@@ -71,19 +60,54 @@ from telemetry.garmin_epochs import (
 )
 from telemetry.carelink_normalizer import (
     normalize_carelink_api_payload,
-    parse_carelink_csv,
 )
 from telemetry.dexcom_client import (
     DexcomShareClient,
-    parse_dexcom_clarity_csv,
 )
 from telemetry.tandem_parser import (
     detect_and_parse_telemetry_csv,
-    parse_tandem_csv,
+)
+from telemetry.activity_types import (
+    CANONICAL_MODALITIES,
+    is_supported_garmin_activity,
+)
+from telemetry.walk_parsers import (
+    _carelink_time_bounds,
+    _fit_activity_metadata,
+    _fit_file_identity,
+    _fit_start_date,
+    _fit_start_datetime as _fit_start_datetime,
+    _fit_time_bounds,
+    _parse_carelink_datetime,
+)
+from telemetry.sync_service import (
+    GarminAuthState,
+    active_auth_attempts,
+    InFlightFetchGuard,
+    is_garmin_fetch_in_progress,
+    acquire_garmin_fetch_lock,
+    attach_aligning_cgm_to_walk,
+    auto_import_garmin_workouts_for_dates,
+    get_user_walk_windows_and_summaries,
+    import_single_garmin_activity,
+    sync_carelink_raw_to_overlapping_walks,
+    sync_glycemic_events_to_overlapping_walks,
+)
+from analytics.models.weather_routes import (
+    _build_route_groups,
+)
+from analytics.models.walk_exercise import (
+    _exercise_risk_profile as _exercise_risk_profile,
+    _extended_recovery_phases as _extended_recovery_phases,
+    _sensor_gap_detection as _sensor_gap_detection,
+    build_walk_analysis_payload,
+    compute_stress_summary_for_walk_dir,
 )
 
 import logging
+import queue
 import sys
+import threading
 
 # Configure standard application logger
 LOG_LEVEL_NAME = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -327,63 +351,6 @@ def _make_walk_id(date: str | None = None, fit_start_dt: datetime | None = None,
     return str(uuid.uuid4())
 
 
-
-from telemetry.activity_types import (
-    CANONICAL_MODALITIES,
-    is_supported_garmin_activity,
-)
-from telemetry.walk_parsers import (
-    FIT_EPOCH,
-    _carelink_time_bounds,
-    _fit_activity_metadata,
-    _fit_file_identity,
-    _fit_start_date,
-    _fit_start_datetime,
-    _fit_time_bounds,
-    _parse_carelink_csv,
-    _parse_carelink_datetime,
-    _parse_fit_records,
-    _parse_gpx_track,
-    _read_s32,
-    _read_u16,
-    _read_u32,
-    _safe_float,
-    _smartguard_summary,
-)
-from analytics.models.weather_routes import (
-    _ang_diff_deg,
-    _bearing_deg,
-    _build_route_groups,
-    _compute_route_fingerprint,
-    _compute_route_series,
-    _fetch_open_meteo_weather,
-    _haversine_km,
-    _longest_shared_segment_km,
-    _routes_similar,
-    _sample_at_distances,
-    _weather_effort_analytics,
-    _weather_interp,
-    _weather_metrics,
-)
-from analytics.models.walk_exercise import (
-    _bg_slope_per_hour,
-    _detect_ihe_bursts,
-    _exercise_risk_profile,
-    _extended_recovery_phases,
-    _hr_zone_label,
-    _insulin_stress_effect_analytics,
-    _intensity_glucose_analytics,
-    _interp_bg,
-    _phase_glucose_analytics,
-    _sensor_gap_detection,
-    _stress_decoupling_analytics,
-    _summary_metrics,
-    _ts_to_dist_km,
-    _window_filter,
-    build_walk_analysis_payload,
-    compute_stress_summary_for_walk_dir,
-)
-
 def _find_reusable_carelink_csv(
     activity_start_dt: datetime | None,
     activity_end_dt: datetime | None,
@@ -449,20 +416,20 @@ async def parse_fit_date(file: UploadFile = File(...), user: dict = Depends(_req
     _ = user
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename missing")
-    
+
     # Sanitize filename and validate .fit extension
     safe_filename = Path(file.filename.replace('\\', '/')).name
     if not safe_filename or safe_filename in ('.', '..'):
         raise HTTPException(status_code=400, detail="Invalid filename")
     if not safe_filename.lower().endswith('.fit'):
         raise HTTPException(status_code=400, detail="Only .fit files are supported")
-        
+
     data = await file.read()
-    
+
     # Enforce 10MB size limit
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds maximum allowed size of 10MB")
-        
+
     date_str = _fit_start_date(data)
     if not date_str:
         raise HTTPException(status_code=422, detail="Could not extract date from FIT file")
@@ -569,18 +536,18 @@ async def upload_files(
     fit_identity: str | None = None
     fit_activity_meta: dict | None = None
     has_uploaded_carelink_csv = False
-    
+
     MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
-    
+
     for file in files:
         if not file.filename:
             continue
-            
+
         # 1. Sanitize filename to prevent directory traversal
         safe_filename = Path(file.filename.replace('\\', '/')).name
         if not safe_filename or safe_filename in ('.', '..'):
             raise HTTPException(status_code=400, detail="Invalid filename")
-            
+
         # 2. Validate file extension allow-list
         ext = Path(safe_filename).suffix.lower()
         if ext not in ('.fit', '.csv', '.gpx'):
@@ -588,18 +555,18 @@ async def upload_files(
                 status_code=400,
                 detail=f"Unsupported file type '{ext}' for file '{safe_filename}'. Only .fit, .csv, and .gpx files are allowed."
             )
-            
+
         data = await file.read()
-        
+
         # 3. Enforce maximum file size limit
         if len(data) > MAX_FILE_SIZE:
             raise HTTPException(
                 status_code=413,
                 detail=f"File '{safe_filename}' exceeds the maximum allowed size of 10MB"
             )
-            
+
         prepared_files.append((safe_filename, data))
-        
+
         if fit_start_dt is None and safe_filename.lower().endswith('.fit'):
             fit_start_dt, fit_end_dt = _fit_time_bounds(data)
         if fit_activity_meta is None and safe_filename.lower().endswith('.fit'):
@@ -957,21 +924,6 @@ def list_walk_share_links(walk_id: str, user: dict = Depends(_require_user)):
         'walk_id': walk_id,
         'links': rows,
     }
-
-
-from telemetry.sync_service import (
-    GarminAuthState,
-    active_auth_attempts,
-    InFlightFetchGuard,
-    is_garmin_fetch_in_progress,
-    acquire_garmin_fetch_lock,
-    attach_aligning_cgm_to_walk,
-    auto_import_garmin_workouts_for_dates,
-    get_user_walk_windows_and_summaries,
-    import_single_garmin_activity,
-    sync_carelink_raw_to_overlapping_walks,
-    sync_glycemic_events_to_overlapping_walks,
-)
 
 
 def _get_user_walk_windows_and_summaries(user_sub: str, data_root: Path) -> tuple[list[dict], dict[str, list[dict]]]:
@@ -1484,10 +1436,6 @@ def update_activity_modality(
         "modality_source": recomputed_payload.get("modality_source") or meta["modality_source"],
         "analytics_recomputed": True,
     }
-
-
-import queue
-import threading
 
 
 @app.post("/api/garmin/login")
@@ -2270,24 +2218,24 @@ async def carelink_upload_token(
     data_root = _user_data_dir(user_sub)
     carelink_dir = data_root / ".carelink"
     carelink_dir.mkdir(exist_ok=True)
-    
+
     try:
         content = await file.read()
         token_data = json.loads(content.decode("utf-8"))
     except Exception as e:
         logger.error(f"CareLink token upload failed: Invalid JSON format for user sub: {user_sub}. Error: {e}", exc_info=True)
         raise HTTPException(status_code=400, detail=f"Invalid JSON file: {e}")
-        
+
     required_fields = ["access_token", "refresh_token", "scope", "client_id"]
     for f in required_fields:
         if f not in token_data:
             logger.warning(f"CareLink token upload failed: Missing required field '{f}' for user sub: {user_sub}")
             raise HTTPException(status_code=400, detail=f"Missing required field in token file: {f}")
-            
+
     token_path = carelink_dir / "logindata.json"
     token_path.write_bytes(content)
     logger.info(f"Wrote CareLink tokens to {token_path}. Running connection test...")
-    
+
     from carelink_client2 import CareLinkClient
     try:
         client = CareLinkClient(tokenFile=str(token_path))
@@ -2300,18 +2248,18 @@ async def carelink_upload_token(
         if token_path.exists():
             token_path.unlink()
         raise HTTPException(status_code=400, detail=f"CareLink connection test failed: {e}")
-        
+
     payload = client._get_access_token_payload(token_data)
     username = None
     if payload and "token_details" in payload:
         username = payload["token_details"].get("preferred_username")
     if not username:
         username = "Connected CareLink Account"
-        
+
     settings = get_user_settings(user_sub) or {}
     settings["carelink_email"] = username
     upsert_user_settings(user_sub, settings)
-    
+
     logger.info(f"Successfully configured CareLink integration for username: {username}, user sub: {user_sub}")
     return {"status": "success", "username": username}
 
@@ -2366,13 +2314,13 @@ def sync_carelink_data(
     if not settings or not settings.get("carelink_email"):
         logger.warning(f"CareLink sync aborted: CareLink not connected for user sub: {user_sub}")
         raise HTTPException(status_code=400, detail="CareLink not configured.")
-        
+
     data_root = _user_data_dir(user_sub)
     token_path = data_root / ".carelink" / "logindata.json"
     if not token_path.exists():
         logger.error(f"CareLink sync failed: token file not found at {token_path} for user sub: {user_sub}")
         raise HTTPException(status_code=400, detail="CareLink token file not found. Please reconnect.")
-        
+
     from carelink_client2 import CareLinkClient
     try:
         logger.info(f"Connecting to CareLink using tokens file for user sub: {user_sub}")
@@ -2386,10 +2334,10 @@ def sync_carelink_data(
     except Exception as e:
         logger.error(f"CareLink connection or data fetch failed for user sub: {user_sub}. Error: {e}", exc_info=True)
         raise HTTPException(status_code=401, detail=f"CareLink sync failed: {e}. Please re-authenticate.")
-        
+
     if "patientData" in recent_data:
         recent_data = recent_data["patientData"]
-        
+
     sgs = recent_data.get("sgs", [])
     markers = recent_data.get("markers", [])
     logger.info(f"Retrieved {len(sgs)} glucose readings and {len(markers)} markers from CareLink API")

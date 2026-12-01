@@ -65,8 +65,6 @@ def migrate_walk_ids_to_uuids(data_root: Path | None = None) -> dict:
             except Exception:
                 meta = {}
 
-        current_id = meta.get("id") or dir_name
-
         # If already a valid UUID and directory name matches, ensure metadata consistency
         if is_valid_uuid(dir_name):
             if meta and meta.get("id") != dir_name:
