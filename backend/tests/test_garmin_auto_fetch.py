@@ -26,12 +26,11 @@ os.environ["WALKIES_DEV_BYPASS_AUTH"] = "1"
 
 from fastapi.testclient import TestClient
 import main
-from main import app, _require_user, _user_data_dir
+from main import app, _require_user
 from analytics.db import (
     init_analytics_db,
     get_user_settings,
     upsert_user_settings,
-    upsert_activity_epochs,
     upsert_glycemic_events,
     get_provider_coverage,
 )

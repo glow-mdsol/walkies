@@ -96,3 +96,30 @@ tasks:
     cmds:
       - uv run pytest tests/
 
+  lint:
+    desc: Run backend (ruff) and frontend (ESLint) linters
+    deps: [lint:backend, lint:frontend]
+
+  lint:backend:
+    desc: Lint backend Python files with ruff
+    dir: backend
+    cmds:
+      - uv run --group dev ruff check .
+
+  lint:frontend:
+    desc: Lint frontend JS/JSX files with ESLint
+    dir: frontend
+    cmds:
+      - npm run lint
+
+  lint:fix:
+    desc: Auto-fix backend and frontend lint issues
+    cmds:
+      - uv run --project backend --group dev ruff check --fix backend/
+      - npm --prefix frontend run lint:fix
+
+  pre-commit:install:
+    desc: Install local auto-linting pre-commit git hooks
+    cmds:
+      - uv run --project backend --group dev pre-commit install
+

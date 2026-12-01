@@ -17,9 +17,8 @@ from analytics.db import (
     query_system_logs,
     get_logs_summary,
     clear_system_logs,
-    analytics_conn,
 )
-from analytics.logging_service import classify_log_event, log_system_event
+from analytics.logging_service import classify_log_event
 import main
 from main import app
 

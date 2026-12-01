@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ResponsiveContainer, LineChart, Line,
   CartesianGrid, XAxis, YAxis, Tooltip, Legend,
@@ -219,14 +219,14 @@ export default function RouteCompare({ onSelectWalk, apiFetch }) {
   const [computing, setComputing] = useState(false)
   const [error, setError] = useState(null)
 
-  function loadGroups() {
+  const loadGroups = useCallback(() => {
     return apiFetch('/api/analytics/routes')
       .then(r => r.json())
       .then(setGroups)
       .catch(() => setError('Could not load route groups'))
-  }
+  }, [apiFetch])
 
-  useEffect(() => { loadGroups() }, [apiFetch])
+  useEffect(() => { loadGroups() }, [loadGroups])
 
   function selectGroup(groupId) {
     setSelectedGroupId(groupId)

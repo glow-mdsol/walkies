@@ -2,7 +2,6 @@ import os
 import sys
 from pathlib import Path
 import pytest
-from datetime import datetime
 
 # Resolve import paths by adding the backend directory to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -26,11 +25,11 @@ def setup_test_db():
             TEST_DB_FILE.unlink()
         except OSError:
             pass
-            
+
     # Force DB initialization
     init_analytics_db()
     yield
-    
+
     # Clean up the test database file
     if TEST_DB_FILE.exists():
         try:
@@ -52,10 +51,10 @@ def test_db_settings_pump():
         "iob_calculation_method": "exponential",
         "insulin_profile": {"name": "NovoRapid", "onsetMins": 15}
     }
-    
+
     upsert_user_settings(user_sub, settings)
     retrieved = get_user_settings(user_sub)
-    
+
     assert retrieved is not None
     assert retrieved["user_sub"] == user_sub
     assert retrieved["user_type"] == "diabetic_pump"
@@ -85,10 +84,10 @@ def test_db_settings_mdi():
         "iob_calculation_method": "linear",
         "insulin_profile": {"name": "Humalog", "onsetMins": 10}
     }
-    
+
     upsert_user_settings(user_sub, settings)
     retrieved = get_user_settings(user_sub)
-    
+
     assert retrieved is not None
     assert retrieved["user_sub"] == user_sub
     assert retrieved["user_type"] == "diabetic_mdi"
@@ -115,10 +114,10 @@ def test_db_settings_none_diabetic():
         "exercise_correction_factor": 1.5,
         "iob_calculation_method": "ignored"
     }
-    
+
     upsert_user_settings(user_sub, settings)
     retrieved = get_user_settings(user_sub)
-    
+
     assert retrieved is not None
     assert retrieved["user_sub"] == user_sub
     assert retrieved["user_type"] == "non_diabetic"
@@ -136,26 +135,26 @@ def test_db_settings_none_diabetic():
 
 def test_db_settings_explicit_user_types():
     user_sub = "test-explicit-types"
-    
+
     # 1. diabetic_pump
     upsert_user_settings(user_sub, {"user_type": "diabetic_pump", "pump_brand_model": "Omnipod 5"})
     r1 = get_user_settings(user_sub)
     assert r1["user_type"] == "diabetic_pump"
     assert r1["insulin_type"] == "Pump"
     assert r1["pump_brand_model"] == "Omnipod 5"
-    
+
     # 2. diabetic_mdi
     upsert_user_settings(user_sub, {"user_type": "diabetic_mdi"})
     r2 = get_user_settings(user_sub)
     assert r2["user_type"] == "diabetic_mdi"
     assert r2["insulin_type"] == "MDI"
-    
+
     # 3. non_diabetic_cgm
     upsert_user_settings(user_sub, {"user_type": "non_diabetic_cgm"})
     r3 = get_user_settings(user_sub)
     assert r3["user_type"] == "non_diabetic_cgm"
     assert r3["insulin_type"] == "None"
-    
+
     # 4. non_diabetic
     upsert_user_settings(user_sub, {"user_type": "non_diabetic"})
     r4 = get_user_settings(user_sub)
@@ -165,14 +164,14 @@ def test_db_settings_explicit_user_types():
 
 def test_api_endpoints():
     client = TestClient(app)
-    
+
     # Mock authentication override to return a predictable test user
     app.dependency_overrides[_require_user] = lambda: {
         "sub": "api-test-user",
         "email": "api-test@local",
         "name": "API Test User"
     }
-    
+
     try:
         # 1. Fetch initial default settings
         res = client.get("/api/user/settings")
@@ -182,7 +181,7 @@ def test_api_endpoints():
         assert data["insulin_type"] == "None"
         assert data["pump_brand_model"] is None
         assert data["insulin_profile"] is None
-        
+
         # 2. Update settings via POST
         payload = {
             "insulin_type": "Pump",
@@ -198,7 +197,7 @@ def test_api_endpoints():
         res_post = client.post("/api/user/settings", json=payload)
         assert res_post.status_code == 200
         assert res_post.json() == {"status": "ok"}
-        
+
         # 3. Retrieve updated settings and verify
         res_get = client.get("/api/user/settings")
         assert res_get.status_code == 200
@@ -212,7 +211,7 @@ def test_api_endpoints():
         assert updated_data["exercise_correction_factor"] == 1.2
         assert updated_data["iob_calculation_method"] == "exponential"
         assert updated_data["insulin_profile"] == {"name": "Fiasp", "onsetMins": 5}
-        
+
     finally:
         # Clear dependency overrides
         app.dependency_overrides.clear()

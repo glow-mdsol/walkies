@@ -4,8 +4,25 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
 
-from analytics.models.weather_routes import _haversine_km, _weather_interp
+from analytics.models.weather_routes import (
+    _compute_route_fingerprint,
+    _compute_route_series,
+    _fetch_open_meteo_weather,
+    _haversine_km,
+    _weather_effort_analytics,
+    _weather_interp,
+    _weather_metrics,
+)
+from telemetry.walk_parsers import (
+    FIT_EPOCH,
+    _parse_carelink_csv,
+    _parse_fit_records,
+    _parse_gpx_track,
+    _smartguard_summary,
+)
 
 
 def _ts_to_dist_km(ts_secs: float, dist_pairs: list[tuple[float, float]]) -> float | None:
@@ -929,23 +946,6 @@ def _exercise_risk_profile(
         },
     }
 
-
-from pathlib import Path
-from typing import Callable
-from telemetry.walk_parsers import (
-    FIT_EPOCH,
-    _parse_carelink_csv,
-    _parse_fit_records,
-    _parse_gpx_track,
-    _smartguard_summary,
-)
-from analytics.models.weather_routes import (
-    _compute_route_fingerprint,
-    _compute_route_series,
-    _fetch_open_meteo_weather,
-    _weather_effort_analytics,
-    _weather_metrics,
-)
 
 BG_CONTEXT_WINDOW = timedelta(minutes=30)
 
