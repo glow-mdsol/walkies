@@ -6,7 +6,7 @@ from typing import Any
 from .adapter import build_analytics_adapter
 
 ANALYTICS_DB_PATH = Path(__file__).resolve().parent.parent / "analytics.sqlite3"
-ANALYTICS_VERSION = "2026-10-22-v3"
+ANALYTICS_VERSION = "2026-11-29-v4"
 ANALYTICS_ADAPTER = build_analytics_adapter(ANALYTICS_DB_PATH)
 
 
@@ -48,7 +48,11 @@ def init_analytics_db() -> None:
                 summary_json TEXT NOT NULL,
                 route_fingerprint_json TEXT,
                 route_series_json TEXT,
-                rating INTEGER DEFAULT 3
+                rating INTEGER DEFAULT 3,
+                sport_type TEXT DEFAULT 'walking',
+                sub_sport TEXT,
+                modality TEXT DEFAULT 'aerobic',
+                is_indoor INTEGER DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_walk_analytics_order
@@ -96,6 +100,10 @@ def init_analytics_db() -> None:
                 auto_fetch_garmin INTEGER NOT NULL DEFAULT 1,
                 max_auto_fetch_days INTEGER NOT NULL DEFAULT 30,
                 is_admin INTEGER NOT NULL DEFAULT 0,
+                age INTEGER,
+                max_hr INTEGER,
+                resting_hr INTEGER,
+                weight_kg REAL,
                 updated_at TEXT NOT NULL
             );
 
@@ -233,11 +241,22 @@ def init_analytics_db() -> None:
             ("route_fingerprint_json", "TEXT"),
             ("route_series_json", "TEXT"),
             ("rating", "INTEGER DEFAULT 3"),
+            ("sport_type", "TEXT DEFAULT 'walking'"),
+            ("sub_sport", "TEXT"),
+            ("modality", "TEXT DEFAULT 'aerobic'"),
+            ("is_indoor", "INTEGER DEFAULT 0"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE walk_analytics ADD COLUMN {col} {typedef}")
             except Exception:
                 pass  # column already exists
+
+        try:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_walk_analytics_sport_modality ON walk_analytics(sport_type, modality, start_time DESC)"
+            )
+        except Exception:
+            pass
 
         for col, typedef in [
             ("share_type", "TEXT NOT NULL DEFAULT 'walk'"),
@@ -266,6 +285,10 @@ def init_analytics_db() -> None:
             ("auto_fetch_garmin", "INTEGER NOT NULL DEFAULT 1"),
             ("max_auto_fetch_days", "INTEGER NOT NULL DEFAULT 30"),
             ("is_admin", "INTEGER NOT NULL DEFAULT 0"),
+            ("age", "INTEGER"),
+            ("max_hr", "INTEGER"),
+            ("resting_hr", "INTEGER"),
+            ("weight_kg", "REAL"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE user_settings ADD COLUMN {col} {typedef}")
@@ -311,9 +334,10 @@ def upsert_walk_analytics(
                 walk_id, walk_date, walk_name, rating, start_time, source_hash, analytics_version, computed_at,
                 distance_km, duration_h, avg_hr, bg_delta, tir_pct, bolus_units,
                 weather_stress_score, hr_decoupling_score, metrics_json, summary_json,
-                route_fingerprint_json, route_series_json
+                route_fingerprint_json, route_series_json,
+                sport_type, sub_sport, modality, is_indoor
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(walk_id) DO UPDATE SET
                 walk_date = excluded.walk_date,
                 walk_name = excluded.walk_name,
@@ -333,7 +357,11 @@ def upsert_walk_analytics(
                 metrics_json = excluded.metrics_json,
                 summary_json = excluded.summary_json,
                 route_fingerprint_json = excluded.route_fingerprint_json,
-                route_series_json = excluded.route_series_json
+                route_series_json = excluded.route_series_json,
+                sport_type = excluded.sport_type,
+                sub_sport = excluded.sub_sport,
+                modality = excluded.modality,
+                is_indoor = excluded.is_indoor
             """,
             (
                 walk_meta["id"],
@@ -356,6 +384,10 @@ def upsert_walk_analytics(
                 json.dumps(summary),
                 json.dumps(route_fingerprint) if route_fingerprint is not None else None,
                 json.dumps(route_series) if route_series is not None else None,
+                walk_meta.get("sport_type") or "walking",
+                walk_meta.get("sub_sport"),
+                walk_meta.get("modality") or "aerobic",
+                1 if walk_meta.get("is_indoor") else 0,
             ),
         )
 
@@ -389,6 +421,10 @@ def analytics_row_to_dict(row) -> dict:
         "summary": json.loads(row["summary_json"]),
         "route_fingerprint": json.loads(row["route_fingerprint_json"]) if row["route_fingerprint_json"] else None,
         "route_series": json.loads(row["route_series_json"]) if row["route_series_json"] else None,
+        "sport_type": row_dict.get("sport_type") or "walking",
+        "sub_sport": row_dict.get("sub_sport"),
+        "modality": row_dict.get("modality") or "aerobic",
+        "is_indoor": bool(row_dict.get("is_indoor")) if row_dict.get("is_indoor") is not None else False,
     }
 
 
@@ -537,7 +573,7 @@ def get_user_settings(user_sub: str) -> dict | None:
                    exercise_correction_factor, iob_calculation_method, insulin_profile_json,
                    garmin_email, carelink_email, dexcom_username, dexcom_region,
                    last_garmin_sync_at, last_cgm_sync_at, auto_fetch_garmin, max_auto_fetch_days,
-                   is_admin, updated_at
+                   is_admin, age, max_hr, resting_hr, weight_kg, updated_at
             FROM user_settings
             WHERE user_sub = ?
             """,
@@ -557,6 +593,10 @@ def get_user_settings(user_sub: str) -> dict | None:
     res["auto_fetch_garmin"] = bool(res.get("auto_fetch_garmin")) if res.get("auto_fetch_garmin") is not None else True
     res["max_auto_fetch_days"] = int(res.get("max_auto_fetch_days")) if res.get("max_auto_fetch_days") is not None else 30
     res["is_admin"] = bool(res.get("is_admin")) if res.get("is_admin") is not None else False
+    res["age"] = int(res["age"]) if res.get("age") is not None else None
+    res["max_hr"] = int(res["max_hr"]) if res.get("max_hr") is not None else None
+    res["resting_hr"] = int(res["resting_hr"]) if res.get("resting_hr") is not None else None
+    res["weight_kg"] = float(res["weight_kg"]) if res.get("weight_kg") is not None else None
     res.pop("basal_rates_json", None)
     res.pop("carb_ratios_json", None)
     res.pop("insulin_profile_json", None)
@@ -703,6 +743,54 @@ def upsert_user_settings(user_sub: str, settings: dict, is_admin_caller: bool = 
     else:
         is_admin = 1 if existing.get("is_admin") else 0
 
+    def _parse_optional_int(field: str, min_val: int, max_val: int, unit_label: str = "") -> int | None:
+        if field not in settings:
+            val = existing.get(field)
+            return int(val) if val is not None else None
+        raw = settings.get(field)
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            return None
+        if isinstance(raw, bool):
+            raise ValueError(f"{field} must be an integer between {min_val} and {max_val}{unit_label}")
+        try:
+            fval = float(raw)
+            ival = int(round(fval))
+            if abs(fval - ival) > 1e-6:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(f"{field} must be an integer between {min_val} and {max_val}{unit_label}")
+        if not (min_val <= ival <= max_val):
+            raise ValueError(f"{field} must be between {min_val} and {max_val}{unit_label}")
+        return ival
+
+    def _parse_optional_float(field: str, min_val: float, max_val: float, unit_label: str = "") -> float | None:
+        if field not in settings:
+            val = existing.get(field)
+            return float(val) if val is not None else None
+        raw = settings.get(field)
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            return None
+        if isinstance(raw, bool):
+            raise ValueError(f"{field} must be between {min_val} and {max_val}{unit_label}")
+        try:
+            fval = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field} must be between {min_val} and {max_val}{unit_label}")
+        if not (min_val <= fval <= max_val):
+            raise ValueError(f"{field} must be between {min_val} and {max_val}{unit_label}")
+        return round(fval, 1)
+
+    age = _parse_optional_int("age", 5, 110)
+    max_hr = _parse_optional_int("max_hr", 100, 230, " bpm")
+    resting_hr = _parse_optional_int("resting_hr", 30, 120, " bpm")
+    weight_kg = _parse_optional_float("weight_kg", 15.0, 300.0, " kg")
+
+    effective_max_hr = max_hr if max_hr is not None else (round(208 - 0.7 * age) if age is not None else 175)
+    if resting_hr is not None and (effective_max_hr - resting_hr) < 20:
+        raise ValueError(
+            f"resting_hr ({resting_hr} bpm) must be at least 20 bpm below max_hr ({effective_max_hr} bpm)"
+        )
+
     with analytics_conn() as conn:
         conn.execute(
             """
@@ -713,9 +801,9 @@ def upsert_user_settings(user_sub: str, settings: dict, is_admin_caller: bool = 
                 exercise_correction_factor, iob_calculation_method, insulin_profile_json,
                 garmin_email, carelink_email, dexcom_username, dexcom_region,
                 last_garmin_sync_at, last_cgm_sync_at, auto_fetch_garmin, max_auto_fetch_days,
-                is_admin, updated_at
+                is_admin, age, max_hr, resting_hr, weight_kg, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_sub) DO UPDATE SET
                 user_type = excluded.user_type,
                 insulin_type = excluded.insulin_type,
@@ -742,6 +830,10 @@ def upsert_user_settings(user_sub: str, settings: dict, is_admin_caller: bool = 
                 auto_fetch_garmin = excluded.auto_fetch_garmin,
                 max_auto_fetch_days = excluded.max_auto_fetch_days,
                 is_admin = excluded.is_admin,
+                age = excluded.age,
+                max_hr = excluded.max_hr,
+                resting_hr = excluded.resting_hr,
+                weight_kg = excluded.weight_kg,
                 updated_at = excluded.updated_at
             """,
             (
@@ -771,6 +863,10 @@ def upsert_user_settings(user_sub: str, settings: dict, is_admin_caller: bool = 
                 auto_fetch_garmin,
                 max_auto_fetch_days,
                 is_admin,
+                age,
+                max_hr,
+                resting_hr,
+                weight_kg,
                 updated_at,
             ),
         )
@@ -912,6 +1008,58 @@ def get_daily_wellness_summary(user_sub: str, local_date: str) -> dict | None:
     res["raw_summary"] = json.loads(res["raw_summary_json"]) if res.get("raw_summary_json") else None
     res.pop("raw_summary_json", None)
     return res
+
+
+def get_latest_resting_hr(
+    user_sub: str,
+    on_or_before_date: str | None = None,
+    lookback_days: int = 30,
+) -> float | None:
+    """Return the most recent recorded resting HR from daily_wellness_summaries within lookback_days."""
+    from datetime import date as dt_date, timedelta
+
+    with analytics_conn() as conn:
+        if on_or_before_date:
+            try:
+                end_d = dt_date.fromisoformat(str(on_or_before_date).strip()[:10])
+                start_d = (end_d - timedelta(days=max(1, int(lookback_days)))).isoformat()
+                end_str = end_d.isoformat()
+            except ValueError:
+                start_d, end_str = None, None
+        else:
+            start_d, end_str = None, None
+
+        if start_d and end_str:
+            row = conn.execute(
+                """
+                SELECT resting_hr
+                FROM daily_wellness_summaries
+                WHERE user_sub = ? AND resting_hr IS NOT NULL
+                  AND local_date >= ? AND local_date <= ?
+                ORDER BY local_date DESC
+                LIMIT 1
+                """,
+                (user_sub, start_d, end_str),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT resting_hr
+                FROM daily_wellness_summaries
+                WHERE user_sub = ? AND resting_hr IS NOT NULL
+                ORDER BY local_date DESC
+                LIMIT 1
+                """,
+                (user_sub,),
+            ).fetchone()
+
+    if not row or row["resting_hr"] is None:
+        return None
+    try:
+        val = float(row["resting_hr"])
+        return val if 30.0 <= val <= 120.0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def upsert_glycemic_events(user_sub: str, event_rows: list[dict]) -> int:

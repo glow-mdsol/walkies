@@ -1,4 +1,5 @@
 import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -48,7 +49,10 @@ def walk_source_rows(walk_dir: Path) -> list[dict]:
     return rows
 
 
-def walk_source_hash(source_rows: list[dict]) -> str:
+def walk_source_hash(
+    source_rows: list[dict],
+    context_fingerprint: dict | None = None,
+) -> str:
     digest = hashlib.sha256()
     for row in source_rows:
         digest.update(
@@ -61,7 +65,46 @@ def walk_source_hash(source_rows: list[dict]) -> str:
             ]).encode("utf-8")
         )
         digest.update(b"\n")
+    if context_fingerprint is not None:
+        ctx_bytes = json.dumps(context_fingerprint, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        digest.update(b"\0ctx:")
+        digest.update(ctx_bytes)
     return digest.hexdigest()
+
+
+def build_activity_context_fingerprint(
+    user_settings: dict | None = None,
+    wellness_resting_hr: float | None = None,
+    sibling_activities: list[dict] | None = None,
+) -> dict:
+    """Build deterministic context fingerprint for activity cache invalidation."""
+    s = user_settings or {}
+    siblings = sorted(
+        [
+            (
+                str(a.get("id") or ""),
+                str(a.get("start_time") or ""),
+                str(a.get("end_time") or ""),
+                str(a.get("modality") or "aerobic"),
+                str(a.get("sport_type") or "walking"),
+            )
+            for a in (sibling_activities or [])
+        ]
+    )
+    return {
+        "v": ANALYTICS_VERSION,
+        "user_type": s.get("user_type"),
+        "target_low_mmol": s.get("target_low_mmol"),
+        "target_high_mmol": s.get("target_high_mmol"),
+        "hypo_threshold_mmol": s.get("hypo_threshold_mmol"),
+        "hyper_threshold_mmol": s.get("hyper_threshold_mmol"),
+        "age": s.get("age"),
+        "max_hr": s.get("max_hr"),
+        "resting_hr": s.get("resting_hr"),
+        "weight_kg": s.get("weight_kg"),
+        "wellness_resting_hr": wellness_resting_hr,
+        "siblings": siblings,
+    }
 
 
 def analytics_summary_payload(walk_meta: dict, payload: dict, metrics: dict) -> dict:
@@ -82,6 +125,11 @@ def analytics_summary_payload(walk_meta: dict, payload: dict, metrics: dict) -> 
             "date": walk_meta.get("date"),
             "name": walk_meta.get("name"),
             "start_time": walk_meta.get("start_time"),
+            "end_time": walk_meta.get("end_time"),
+            "sport_type": walk_meta.get("sport_type") or "walking",
+            "sub_sport": walk_meta.get("sub_sport"),
+            "modality": walk_meta.get("modality") or "aerobic",
+            "is_indoor": bool(walk_meta.get("is_indoor")),
         },
         "glucose": {
             "samples": len(glucose_values),
@@ -135,9 +183,10 @@ def persist_walk_analytics(
     metrics: dict,
     route_fingerprint: dict | None = None,
     route_series: dict | None = None,
+    context_fingerprint: dict | None = None,
 ) -> dict:
     source_rows = walk_source_rows(walk_dir)
-    source_hash = walk_source_hash(source_rows)
+    source_hash = walk_source_hash(source_rows, context_fingerprint=context_fingerprint)
     summary = analytics_summary_payload(walk_meta, payload, metrics)
     computed_at = datetime.now(timezone.utc).isoformat()
 
@@ -166,12 +215,13 @@ def refresh_walk_analytics_if_needed(
     force: bool = False,
     find_walk_dir: FindWalkDir,
     get_walk_analysis_data: GetWalkAnalysisData,
+    context_fingerprint: dict | None = None,
 ) -> dict:
     walk_dir = find_walk_dir(walk_id)
     if walk_dir is None or not walk_dir.exists():
         raise HTTPException(status_code=404, detail="Walk not found")
 
-    source_hash = walk_source_hash(walk_source_rows(walk_dir))
+    source_hash = walk_source_hash(walk_source_rows(walk_dir), context_fingerprint=context_fingerprint)
     cached = get_cached_analytics_row(walk_id)
     is_fresh = cached is not None and cached["source_hash"] == source_hash and cached["analytics_version"] == ANALYTICS_VERSION
     if not force and is_fresh:
@@ -214,6 +264,10 @@ def list_walk_analytics(
             "date": walk_meta["date"],
             "name": walk_meta.get("name") or None,
             "start_time": walk_meta.get("start_time"),
+            "sport_type": walk_meta.get("sport_type") or "walking",
+            "sub_sport": walk_meta.get("sub_sport"),
+            "modality": walk_meta.get("modality") or "aerobic",
+            "is_indoor": bool(walk_meta.get("is_indoor")),
             "cache_status": cache_status,
             "analytics_version": cached["analytics_version"] if cached else None,
             "computed_at": cached["computed_at"] if cached else None,
@@ -249,6 +303,10 @@ def daily_source_hash(
             "hypo_threshold_mmol": settings.get("hypo_threshold_mmol"),
             "hyper_threshold_mmol": settings.get("hyper_threshold_mmol"),
             "insulin_profile": settings.get("insulin_profile"),
+            "age": settings.get("age"),
+            "max_hr": settings.get("max_hr"),
+            "resting_hr": settings.get("resting_hr"),
+            "weight_kg": settings.get("weight_kg"),
         },
         "wellness": {
             "total_steps": (wellness_summary or {}).get("total_steps"),
@@ -279,7 +337,17 @@ def daily_source_hash(
             for ev in glycemic_events
         ],
         "walks": [
-            (w.get("id"), w.get("name"), w.get("start_time"), w.get("distance_km"), w.get("tir_pct"))
+            (
+                w.get("id"),
+                w.get("name"),
+                w.get("start_time"),
+                w.get("end_time"),
+                w.get("distance_km"),
+                w.get("tir_pct"),
+                w.get("sport_type"),
+                w.get("modality"),
+                w.get("is_indoor"),
+            )
             for w in (linked_walks or [])
         ],
     }

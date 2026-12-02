@@ -233,7 +233,7 @@ def test_garmin_sync_activities(monkeypatch, tmp_path):
                 {
                     "activityId": "111222333",
                     "activityName": "Afternoon Run",
-                    "activityType": {"typeKey": "running"},  # Should be filtered out
+                    "activityType": {"typeKey": "running"},  # Multi-sport: also imported
                     "startTimeLocal": "2026-08-23 16:15:30",
                     "startTimeGMT": "2026-08-23T15:15:30Z",
                 }
@@ -262,8 +262,9 @@ def test_garmin_sync_activities(monkeypatch, tmp_path):
 
     data = response.json()
     assert data["status"] == "ok"
-    assert len(data["imported"]) == 1
+    assert len(data["imported"]) == 2
     assert uuid.UUID(data["imported"][0]["id"])
+    assert {item["sport_type"] for item in data["imported"]} == {"walking", "running"}
 
 
     # Assert file written to disk

@@ -6,7 +6,7 @@ This document provides system guidelines, architecture overview, testing convent
 
 ## 1. Project Overview & Clinical Context
 
-**Walkies** is an open-source web application designed for individuals with diabetes across all regimens (Closed-Loop AID Pump such as MiniMed 780G / Tandem Control-IQ, Standard Insulin Pump, Multiple Daily Injections / MDI, and Non-Insulin / Lifestyle therapy, as well as Non-Diabetic CGM users) and Garmin GPS sport watch users who hike/walk. The platform correlates both recorded walk workouts and 24-hour / multi-day Garmin intraday step and activity epochs (`15-minute` buckets) with physiological and glycemic signals (continuous blood glucose from Medtronic CareLink, Dexcom Share/Clarity, and Tandem t:connect, basal deliveries, bolus timing, closed-loop automation, and insulin-on-board).
+**Walkies** is an open-source web application designed for individuals with diabetes across all regimens (Closed-Loop AID Pump such as MiniMed 780G / Tandem Control-IQ, Standard Insulin Pump, Multiple Daily Injections / MDI, and Non-Insulin / Lifestyle therapy, as well as Non-Diabetic CGM users) and Garmin wearable users across all recorded exercise activities (walking, hiking, running, cycling, strength/resistance, HIIT, swimming, rowing, yoga, and indoor non-GPS workouts). The platform correlates both recorded multi-sport activities and 24-hour / multi-day Garmin intraday step and activity epochs (`15-minute` buckets) with physiological and glycemic signals (continuous blood glucose from Medtronic CareLink, Dexcom Share/Clarity, and Tandem t:connect, basal deliveries, bolus timing, closed-loop automation, and insulin-on-board).
 
 ### Clinical & Metabolic Parameters
 - **Glucose Display Units**: Configurable per user (`mmol/L` default or `mg/dL`, `1 mmol/L = 18.0182 mg/dL`); canonical backend storage and analytics use `mmol/L`.
@@ -32,8 +32,9 @@ walkies/
 │   ├── carelink_client2.py          # Standalone client for Medtronic Carelink data
 │   ├── telemetry/                   # Multi-provider activity & CGM/insulin normalizers and clients
 │   │   ├── __init__.py              # Public exports for telemetry ingestion & unit conversion
+│   │   ├── activity_types.py        # Multi-sport FIT/Garmin normalizers, indoor detection & modality classifier
 │   │   ├── common.py                # Canonical mmol/L <-> mg/dL conversion & UTC timestamp helpers
-│   │   ├── walk_parsers.py          # Binary FIT, GPX track, and walk-level CareLink CSV parsers
+│   │   ├── walk_parsers.py          # Binary FIT (record/session/sport/lap), GPX track, and CareLink CSV parsers
 │   │   ├── sync_service.py          # Garmin MFA auth state, walk import, and CGM walk overlay sync
 │   │   ├── garmin_epochs.py         # Garmin 15-min intraday epoch & daily wellness fetcher/normalizer
 │   │   ├── carelink_normalizer.py   # Medtronic CareLink 24h API & CSV normalizer
@@ -181,6 +182,12 @@ If `task` is installed:
 - `GET /api/daily/{date}/analysis` and `GET /api/daily/range` return `garmin_sync_status` (`connected`, `auto_fetch_enabled`, `missing_dates`, `in_progress_dates`).
 - `POST /api/garmin/auto-fetch` and `GET /api/garmin/coverage` use `provider_sync_coverage` for negative caching (`synced`, `empty`, `error`, `unavailable`), per-date `InFlightFetchGuard` deduplication, configurable `auto_fetch_garmin` / `max_auto_fetch_days` (1–90, default 30), and 5-minute cooldown backoff on `401`/`429`/transient errors (never negative-caching errors as `"empty"`).
 - Always use relative dates (`datetime.now(timezone.utc).date() - timedelta(...)`) in tests that exercise lookback windows.
+
+### 6. Multi-Sport Activity Model, Indoor Analytics & Personalized `%HRR` (`005-multi-sport-exercise`)
+- **Activity Domain & Aliases**: Canonical `/api/activities/*` routes share handlers with backward-compatible `/api/walks/*` aliases (including `POST /api/activities/{id}/modality` for 2-click modality overrides and `?sport_type=` / `?modality=` library filtering). Legacy walk directories lacking `sport_type` default to `walking` / `aerobic` (`is_indoor=False`).
+- **Binary FIT & Modality Classifier**: `walk_parsers.py` extracts FIT `session` (18), `sport` (12), `lap` (19), and `record` (20: cadence, power, speed, temperature) messages; `activity_types.py` classifies activities into `aerobic`, `interval`, `resistance`, or `mixed` (with IHE burst/lap promotion) and detects indoor/non-GPS workouts.
+- **Indoor Time-Axis & `%HRR` Zones**: Non-GPS workouts fall back to `xAxisMode="time"` (`elapsed_min`), power or HR-drift decoupling, and time-indexed insulin potentiation. `user_settings` stores optional `age`, `max_hr`, `resting_hr`, and `weight_kg` (validated `max_hr - resting_hr >= 20`) to compute ACSM Karvonen `%HRR` zones (with Tanaka `208 - 0.7 * age` and `daily_wellness_summaries.resting_hr` fallbacks) and Scott et al. (2021) `0.4 g/kg` bedtime recovery carbs.
+- **Paired Session Detection & Cache Version**: Same-day consecutive activities within `<=60 min` emit `pairedSessions` / `paired_sessions` (e.g., `resistance_before_aerobic`, Yardley et al. 2012). `ANALYTICS_VERSION` is `"2026-11-29-v4"` with settings- and sibling-aware cache fingerprinting.
 
 ---
 

@@ -1,5 +1,19 @@
 """Multi-provider diabetic and wearable telemetry ingestion package."""
 
+from .activity_types import (
+    CANONICAL_MODALITIES,
+    CANONICAL_SPORT_TYPES,
+    FIT_SPORT_MAP,
+    FIT_SUB_SPORT_MAP,
+    GARMIN_TYPEKEY_MAP,
+    INDOOR_SUB_SPORTS,
+    cadence_unit_for_sport,
+    classify_modality,
+    detect_is_indoor,
+    is_supported_garmin_activity,
+    normalize_fit_sport,
+    normalize_garmin_type_key,
+)
 from .common import (
     MGDL_PER_MMOL,
     mgdl_to_mmol,
@@ -59,6 +73,18 @@ from .walk_parsers import (
 )
 
 __all__ = [
+    "CANONICAL_MODALITIES",
+    "CANONICAL_SPORT_TYPES",
+    "FIT_SPORT_MAP",
+    "FIT_SUB_SPORT_MAP",
+    "GARMIN_TYPEKEY_MAP",
+    "INDOOR_SUB_SPORTS",
+    "cadence_unit_for_sport",
+    "classify_modality",
+    "detect_is_indoor",
+    "is_supported_garmin_activity",
+    "normalize_fit_sport",
+    "normalize_garmin_type_key",
     "MGDL_PER_MMOL",
     "mgdl_to_mmol",
     "mmol_to_mgdl",

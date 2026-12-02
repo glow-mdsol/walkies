@@ -92,7 +92,7 @@ export default function App() {
       const count = payload.imported?.length ?? 0
       const epochsCount = payload.epochs_upserted ?? 0
       if (count > 0 || epochsCount > 0) {
-        alert(`Garmin sync complete: ${count} new walk(s) and ${epochsCount} 15-min epochs synced!`)
+        alert(`Garmin sync complete: ${count} new activity/activities and ${epochsCount} 15-min epochs synced!`)
         fetchWalks()
       } else {
         alert('All Garmin activities and epochs are already up-to-date.')
@@ -119,10 +119,10 @@ export default function App() {
       const count = payload.synced_walks?.length ?? 0
       const eventsCount = payload.events_upserted ?? 0
       if (count > 0 || eventsCount > 0) {
-        alert(`CareLink sync complete: ${eventsCount} telemetry events and ${count} walk(s) updated!`)
+        alert(`CareLink sync complete: ${eventsCount} telemetry events and ${count} activity/activities updated!`)
         fetchWalks()
       } else {
-        alert('All Garmin walks and daily views are already up-to-date with CareLink data.')
+        alert('All activities and daily views are already up-to-date with CareLink data.')
       }
     } catch (err) {
       setError(err.message || 'Sync failed')
@@ -172,7 +172,7 @@ export default function App() {
       setWalks([])
       return
     }
-    apiFetch('/api/walks')
+    apiFetch('/api/activities')
       .then(async (r) => {
         if (r.status === 401) {
           setIdToken(null)
@@ -263,7 +263,7 @@ export default function App() {
         url.searchParams.delete('share')
         window.history.replaceState({}, '', url.pathname + url.search)
       },
-      label: 'Shared Walk',
+      label: 'Shared Activity',
     }
     if (selectedWalkId) return {
       back: () => setSelectedWalkId(null),
@@ -280,7 +280,7 @@ export default function App() {
         {headerLeft ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
             <button className="btn-header-action" onClick={headerLeft.back}>
-              {shareToken ? '← Home' : '← Walks'}
+              {shareToken ? '← Home' : '← Activities'}
             </button>
             {headerLeft.label && (
               <span style={{ color: 'white', fontWeight: 600, fontSize: '1rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -342,7 +342,7 @@ export default function App() {
                 Trek GM
               </h2>
               <p className="analysis-subtitle" style={{ fontSize: '1.05rem', color: 'var(--text-muted)', marginBottom: '2rem', maxWidth: '480px', margin: '0 auto 2rem' }}>
-                Analyze your walks, track heart rate effort, monitor weather conditions, and correlate diabetes therapy data in a sleek, integrated dashboard.
+                Analyze your multi-sport activities (walks, runs, rides, strength, HIIT & indoor sessions), track personalized %HRR effort, and correlate diabetes therapy data in one integrated dashboard.
               </p>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', borderTop: '1px solid var(--border)', paddingTop: '2rem', marginTop: '1rem' }}>
@@ -350,7 +350,7 @@ export default function App() {
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
                   <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text)' }}>Access Your Account</h3>
                   <p className="hint" style={{ textAlign: 'center', maxWidth: '300px', marginBottom: '0.5rem' }}>
-                    Sign in to securely upload raw walk files (.fit, .csv, .gpx) and view your history.
+                    Sign in to securely upload activity files (.fit, .csv, .gpx) and view your multi-sport glycemic history.
                   </p>
                   {GOOGLE_CLIENT_ID_CONFIGURED ? (
                     <div style={{ display: 'flex', justifyContent: 'center' }}>
@@ -397,7 +397,7 @@ export default function App() {
                       }}
                     />
                     <button className="btn-primary" type="submit" style={{ alignSelf: 'stretch', padding: '0.55rem 1.2rem' }}>
-                      View Walk
+                      View Activity
                     </button>
                   </form>
                 </div>
@@ -451,7 +451,7 @@ export default function App() {
                 className={`home-tab${homeTab === 'walks' ? ' home-tab--active' : ''}`}
                 onClick={() => setHomeTab('walks')}
               >
-                Walks
+                Activities
               </button>
               <button
                 className={`home-tab${homeTab === 'daily' ? ' home-tab--active' : ''}`}
@@ -463,7 +463,7 @@ export default function App() {
                 className={`home-tab${homeTab === 'new-walk' ? ' home-tab--active' : ''}`}
                 onClick={() => setHomeTab('new-walk')}
               >
-                New Walk / Import
+                Add Activity / Import
               </button>
             </div>
             {(homeTab === 'walks' || homeTab === 'daily') && (userSettings?.garmin_email || userSettings?.carelink_email || userSettings?.dexcom_username) && (
@@ -502,7 +502,7 @@ export default function App() {
                         disabled={syncingGarmin}
                         style={{ padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}
                       >
-                        {syncingGarmin ? 'Syncing Garmin...' : '🔄 Sync Garmin (Walks + 15m Epochs)'}
+                        {syncingGarmin ? 'Syncing Garmin...' : '🔄 Sync Garmin (Activities + 15m Epochs)'}
                       </button>
                     )}
                     {userSettings?.carelink_email && (

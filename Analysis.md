@@ -9,8 +9,11 @@ Legend:
 ## FIT / GPX only (activity-first)
 
 ### Session summary
-- [x] Distance, duration, average HR
-- [x] Activity timeline (distance-aligned HR + altitude)
+- [x] Distance (outdoor), duration, average HR, pace, average/peak power (W), cadence (rpm/spm), and FIT lap count
+- [x] Multi-sport classification (`walking`, `hiking`, `running`, `cycling`, `strength_training`, `hiit`, `swimming`, `rowing`, `yoga`, `cardio`, `winter_sports`, `other`) & physiological modality (`aerobic`, `interval`, `resistance`, `mixed`) with 2-click manual override
+- [x] Activity timeline (distance-aligned for outdoor GPS sessions; elapsed-time aligned for indoor/non-GPS sessions)
+- [x] Personalized Karvonen `%HRR` intensity zones (`Light <40%`, `Moderate 40–59%`, `Vigorous >=60%`) using `max_hr`/Tanaka age and manual/Garmin wellness `resting_hr`
+- [x] Modality-aware retrospective glycemic risk/prep context (with non-diagnostic disclaimers & `weight_kg` `0.4 g/kg` recovery carb estimates) and `<= 60 min` paired back-to-back session sequence detection (`resistance_before_aerobic`, Yardley et al. 2012)
 
 ### Route and map
 - [x] GPS route map with start/finish markers

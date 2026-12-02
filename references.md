@@ -1,9 +1,10 @@
 # References
 
 Published literature underpinning the clinical assumptions and analyses in this
-project, which correlates walking/hiking activity (Garmin FIT, GPX) against
-glucose and insulin data (Carelink CSV) for a Type 1 diabetic on a MiniMed 780G
-hybrid closed-loop system.
+project, which correlates multi-sport physical activity (walking, hiking, running,
+cycling, resistance training, HIIT, and 24-hour intraday wearable epochs) against
+continuous glucose and insulin delivery data across diabetes regimens (closed-loop
+AID, standard pump, MDI, lifestyle/T2D) and non-diabetic CGM users.
 
 Citations follow **Vancouver (ICMJE)** style — the standard convention for
 biomedical/clinical references. Article identifiers were verified against PubMed.
@@ -13,7 +14,11 @@ Each entry notes how it informs the project.
 physiology (5) · AID & exercise (6) · walking (7) · algorithmic glucose control /
 SmartGuard (8–10) · MiniMed 780G device (11–12) · open-source AID (13–16, incl.
 inspectable OpenAPS algorithm source) · closed-loop during exercise (17–18) ·
-exercise-type & endurance physiology (19–20) · correspondence (21–22).
+exercise-type & endurance physiology (19–20) · correspondence (21–22) ·
+multi-modality real-world exercise & risk prediction (23–26) · composite CGM
+metrics & exercise sensor lag (27–31) · type 2 diabetes, postprandial timing,
+sedentary interruption & medication safety (32–35) · non-diabetic athletes &
+training load (36–37).
 
 > Journal references had their DOI/PMID verified against PubMed. Entries 15–16 are
 > software/web sources (the open-source algorithm itself); access dates are noted
@@ -287,6 +292,165 @@ activity — the scenario closest to Geoffrey's longer hill walks.
     PMID: 28533138.
     **[PDF: `sources/Exercise-and-physical-activity-in-patients-with-t_2017_The-Lancet-Diabetes--.pdf`]**
     *The consensus authors' response to ref 21.*
+
+## Multi-modality real-world exercise & risk prediction (T1DEXI & exercise order)
+
+23. Riddell MC, Li Z, Gal RL, Calhoun P, Jacobs PG, Clements MA, et al.; T1DEXI
+    Study Group. Examining the acute glycemic effects of different types of
+    structured exercise sessions in type 1 diabetes in a real-world setting: the
+    Type 1 Diabetes and Exercise Initiative (T1DEXI).
+    *Diabetes Care*. 2023;46(4):704–713.
+    doi:[10.2337/dc22-1721](https://doi.org/10.2337/dc22-1721). PMID: 36795053.
+    *Largest real-world CGM + exercise cohort comparing aerobic, interval (HIIT),
+    and resistance sessions: aerobic activity drives the largest acute glucose
+    drop, interval intermediate, and resistance the smallest. Grounds multi-sport
+    modality classification and modality-specific drop benchmarks.*
+
+24. Bergford S, Riddell MC, Jacobs PG, Li Z, Gal RL, Clements MA, et al.; T1DEXI
+    Study Group. The Type 1 Diabetes and EXercise Initiative: predicting
+    hypoglycemia risk during exercise for participants with type 1 diabetes using
+    repeated measures random forest.
+    *Diabetes Technol Ther*. 2023;25(9):602–611.
+    doi:[10.1089/dia.2023.0140](https://doi.org/10.1089/dia.2023.0140).
+    PMID: 37294539.
+    *Identifies the four strongest real-world predictors of in-exercise
+    hypoglycaemia (<3.9 mmol/L): lower pre-exercise glucose, negative
+    pre-exercise rate of change, greater prior-24h time below range, and higher
+    pre-exercise IOB.*
+
+25. Bisno DI, Turner LV, Gallop RJ, Jo Kamimoto JL, Reddy S, Gal RL, Riddell MC,
+    Rickels MR, et al.; T1DEXI Study Group. Factors associated with nocturnal
+    hypoglycemia after exercise in the Type 1 Diabetes and Exercise Initiative
+    (T1DEXI) study.
+    *Diabetes Care*. 2026.
+    doi:[10.2337/dc26-0381](https://doi.org/10.2337/dc26-0381).
+    *Shows afternoon/evening exercise elevates nocturnal Level 1 hypoglycaemia
+    relative to sedentary days (whereas morning exercise does not), prior-24h
+    TBR >=4% roughly doubles nocturnal risk, and AID users experience roughly
+    half the overnight hypo rate of pump/MDI users.*
+
+26. Yardley JE, Kenny GP, Perkins BA, Riddell MC, Malcolm J, Boulay P, et al.
+    Effects of performing resistance exercise before versus after aerobic
+    exercise on glycemia in type 1 diabetes.
+    *Diabetes Care*. 2012;35(4):669–675.
+    doi:[10.2337/dc11-1844](https://doi.org/10.2337/dc11-1844). PMID: 22374639.
+    *Demonstrates that performing resistance exercise before aerobic exercise
+    attenuates the acute glucose drop and stabilizes post-exercise glycaemia
+    compared with aerobic-first ordering — supports multi-session sequence
+    detection.*
+
+## Composite CGM risk metrics & exercise sensor lag
+
+27. Klonoff DC, Wang J, Rodbard D, Kohn MA, Li C, Liepmann D, et al. A Glycemia
+    Risk Index (GRI) of hypoglycemia and hyperglycemia for continuous glucose
+    monitoring validated by clinician ratings.
+    *J Diabetes Sci Technol*. 2023;17(5):1226–1242.
+    doi:[10.1177/19322968221085273](https://doi.org/10.1177/19322968221085273).
+    PMID: 35348391.
+    *Clinician-validated 0–100 composite glycemic quality score weighting
+    hypoglycaemia heavier than hyperglycaemia — enables clean active-day vs
+    rest-day comparisons.*
+
+28. Battelino T, Alexander CM, Amiel SA, Arreaza-Rubin G, Beck RW, Bergenstal RM,
+    et al. Continuous glucose monitoring and metrics for clinical trials: an
+    international consensus statement.
+    *Lancet Diabetes Endocrinol*. 2023;11(1):42–57.
+    doi:[10.1016/S2213-8587(22)00319-9](https://doi.org/10.1016/S2213-8587(22)00319-9).
+    PMID: 36495892.
+    *Formalises Time in Tight Range (TiTR: 3.9–7.8 mmol/L / 70–140 mg/dL)
+    alongside standard TIR for AID, T2D, and near-normoglycaemic cohorts.*
+
+29. Bergenstal RM, Beck RW, Close KL, Grunberger G, Sacks DB, Kowalski A, et al.
+    Glucose Management Indicator (GMI): a new term for estimating A1C from
+    continuous glucose monitoring.
+    *Diabetes Care*. 2018;41(11):2275–2280.
+    doi:[10.2337/dc18-1581](https://doi.org/10.2337/dc18-1581). PMID: 30224348.
+    *Defines the standardised GMI formula from >=14-day CGM mean glucose.*
+
+30. Kovatchev BP, Cox DJ, Gonder-Frederick LA, Young-Hyman D, Schlundt D,
+    Clarke WL. Assessment of risk for severe hypoglycemia among adults with IDDM:
+    validation of the low blood glucose index.
+    *Diabetes Care*. 1998;21(11):1870–1875.
+    doi:[10.2337/diacare.21.11.1870](https://doi.org/10.2337/diacare.21.11.1870).
+    (Foundational symmetrisation: Kovatchev BP et al. *Diabetes Care*.
+    1997;20(11):1655–1658.
+    doi:[10.2337/diacare.20.11.1655](https://doi.org/10.2337/diacare.20.11.1655).)
+    *Symmetric log-risk framework for LBGI and HBGI quantifying severe
+    hypoglycaemia risk independently of mean glucose.*
+
+31. Zaharieva DP, Turksoy K, McGaugh SM, Pooni R, Forlenza GP, Ly TT, Riddell MC.
+    Lag time remains with newer real-time continuous glucose monitoring
+    technology during aerobic exercise in adults living with type 1 diabetes.
+    *Diabetes Technol Ther*. 2019;21(6):313–321.
+    doi:[10.1089/dia.2018.0364](https://doi.org/10.1089/dia.2018.0364).
+    PMID: 31059282.
+    *Quantifies interstitial-to-blood glucose sensor lag during aerobic exercise,
+    explaining why CGM overstates true BG during rapid descents and justifying
+    lag-adjusted drop warnings.*
+
+## Type 2 diabetes, postprandial timing, sedentary interruption & medication safety
+
+32. Kanaley JA, Colberg SR, Corcoran MH, Malin SK, Rodriguez NR, Crespo CJ,
+    Kirwan JP, Zierath JR. Exercise/physical activity in individuals with type 2
+    diabetes: a consensus statement from the American College of Sports Medicine.
+    *Med Sci Sports Exerc*. 2022;54(2):353–368.
+    doi:[10.1249/MSS.0000000000002800](https://doi.org/10.1249/MSS.0000000000002800).
+    PMID: 35029593.
+    *ACSM consensus for T2D: aerobic + resistance balance, 24–72h insulin
+    sensitivity window (avoid >2 consecutive sedentary days), postprandial
+    timing, and sulfonylurea/insulin hypo precautions.*
+
+33. Engeroff T, Groneberg DA, Wilke J. After dinner rest a while, after supper
+    walk a mile? A systematic review with meta-analysis on the acute postprandial
+    glycemic response to exercise before and after meal ingestion in healthy
+    subjects and patients with impaired glucose tolerance.
+    *Sports Med*. 2023;53(4):849–869.
+    doi:[10.1007/s40279-022-01808-7](https://doi.org/10.1007/s40279-022-01808-7).
+    PMID: 36715875.
+    *Shows exercise initiated shortly after eating (before the glucose peak)
+    maximally attenuates acute postprandial excursions — underpins postprandial
+    exercise effectiveness scoring.*
+
+34. Buffey AJ, Herring MP, Langley CK, Donnelly AE, Carson BP. The acute effects
+    of interrupting prolonged sitting time in adults with standing and
+    light-intensity walking on biomarkers of cardiometabolic health in adults: a
+    systematic review and meta-analysis.
+    *Sports Med*. 2022;52(8):1765–1787.
+    doi:[10.1007/s40279-022-01649-4](https://doi.org/10.1007/s40279-022-01649-4).
+    PMID: 35147898.
+    *Quantifies postprandial glucose attenuation from brief light walking breaks
+    interrupting prolonged sitting — underpins epochal sedentary-break tracking.*
+
+35. Danne T, Garg S, Peters AL, Buse JB, Mathieu C, Pettus JH, et al.
+    International consensus on risk management of diabetic ketoacidosis in
+    patients with type 1 diabetes treated with sodium–glucose cotransporter
+    (SGLT) inhibitors.
+    *Diabetes Care*. 2019;42(6):1147–1154.
+    doi:[10.2337/dc18-2316](https://doi.org/10.2337/dc18-2316). PMID: 30728224.
+    *Establishes euglycaemic DKA precautions for SGLT2-inhibitor users during
+    prolonged/endurance exercise or reduced carbohydrate availability even when
+    CGM values remain near target.*
+
+## Non-diabetic athletes, training load & autonomic recovery
+
+36. Flockhart M, Nilsson LC, Tais S, Ekblom B, Apró W, Larsen FJ. Excessive
+    exercise training causes mitochondrial functional impairment and decreases
+    glucose tolerance in healthy volunteers.
+    *Cell Metabolism*. 2021;33(5):957–970.
+    doi:[10.1016/j.cmet.2021.02.017](https://doi.org/10.1016/j.cmet.2021.02.017).
+    PMID: 33740420.
+    *Shows excessive progressive high-intensity training load impairs glucose
+    tolerance and alters nocturnal/resting CGM stability — informs training-load
+    vs glycemic-stability overreaching analytics.*
+
+37. Bowler AM, Whitfield J, Marshall L, Coffey VG, Burke LM, Cox GR. The use of
+    continuous glucose monitors in sport: possible applications and
+    considerations.
+    *Int J Sport Nutr Exerc Metab*. 2023;33(2):121–132.
+    doi:[10.1123/ijsnem.2022-0139](https://doi.org/10.1123/ijsnem.2022-0139).
+    PMID: 36572039.
+    *Frames non-diabetic athlete CGM use around carbohydrate availability and
+    fuelling rather than clinical diabetes alarms.*
 
 ---
 

@@ -19,7 +19,13 @@ from analytics import (
     get_glycemic_events_for_window,
     refresh_walk_analytics_if_needed,
 )
-from telemetry.walk_parsers import _fit_file_identity, _fit_time_bounds
+from telemetry.activity_types import (
+    classify_modality,
+    detect_is_indoor,
+    is_supported_garmin_activity,
+    normalize_garmin_type_key,
+)
+from telemetry.walk_parsers import _fit_activity_metadata, _fit_file_identity, _fit_time_bounds
 
 from garminconnect import Garmin
 
@@ -144,8 +150,15 @@ def get_user_walk_windows_and_summaries(
             "id": walk_id,
             "name": walk_name,
             "start_time": start_dt.isoformat() if start_dt else start_iso,
+            "end_time": end_dt.isoformat() if end_dt else meta.get("end_time"),
             "distance_km": metrics.get("distance_km"),
+            "duration_h": metrics.get("duration_h"),
             "tir_pct": metrics.get("tir_pct"),
+            "bg_delta": metrics.get("bg_delta"),
+            "sport_type": meta.get("sport_type") or "walking",
+            "sub_sport": meta.get("sub_sport"),
+            "modality": meta.get("modality") or "aerobic",
+            "is_indoor": bool(meta.get("is_indoor", False)),
         })
 
     return walk_windows, linked_by_date
@@ -332,16 +345,34 @@ def import_single_garmin_activity(
 
     date_dir = data_root / act_date
     date_dir.mkdir(exist_ok=True)
+    act_type_raw = act_data.get("activityType")
+    if isinstance(act_type_raw, dict):
+        act_type_key = act_type_raw.get("typeKey")
+    else:
+        act_type_key = act_type_raw
+
+    fit_meta = _fit_activity_metadata(fit_data, garmin_type_key=act_type_key)
+    if not fit_meta.get("session") and act_type_key:
+        g_sport, g_sub = normalize_garmin_type_key(act_type_key)
+        fit_meta["sport_type"] = g_sport
+        fit_meta["sub_sport"] = g_sub
+        fit_meta["modality_auto"] = classify_modality(g_sport, g_sub)
+        fit_meta["modality"] = fit_meta["modality_auto"]
+        fit_meta["is_indoor"] = detect_is_indoor(g_sport, g_sub, track=None, distance_m=act_data.get("distance"))
+
     act_name = (
         override_name.strip()
         if override_name and override_name.strip()
-        else act_data.get("activityName", "Walk").strip()
+        else (act_data.get("activityName") or fit_meta["sport_type"].replace("_", " ").title()).strip()
     )
     walk_id = str(uuid.uuid4())
     walk_dir = date_dir / walk_id
     walk_dir.mkdir(exist_ok=False)
 
-    logger.info(f"Importing Garmin activity {activity_id_str} as Walk ID {walk_id} in {walk_dir}")
+    logger.info(
+        f"Importing Garmin activity {activity_id_str} ({fit_meta['sport_type']}/{fit_meta['modality']}) as Activity ID {walk_id} in {walk_dir}",
+        extra={"user_sub": user_sub},
+    )
     (walk_dir / f"activity_{activity_id_str}.fit").write_bytes(fit_data)
 
     reused_carelink_from = None
@@ -389,6 +420,14 @@ def import_single_garmin_activity(
         "date": act_date,
         "name": act_name,
         "start_time": fit_start_dt.isoformat() if fit_start_dt is not None else None,
+        "end_time": fit_end_dt.isoformat() if fit_end_dt is not None else None,
+        "sport_type": fit_meta["sport_type"],
+        "sub_sport": fit_meta["sub_sport"],
+        "modality": fit_meta["modality"],
+        "modality_auto": fit_meta["modality_auto"],
+        "modality_override": None,
+        "modality_source": "auto",
+        "is_indoor": bool(fit_meta["is_indoor"]),
         "fit_identity": fit_identity,
         "garmin_activity_id": activity_id_str,
         "rating": 3,
@@ -410,7 +449,15 @@ def import_single_garmin_activity(
         find_walk_dir=find_walk_dir_fn,
         get_walk_analysis_data=get_walk_analysis_data_fn,
     )
-    return {"id": walk_id, "name": act_name, "date": act_date}
+    return {
+        "id": walk_id,
+        "name": act_name,
+        "date": act_date,
+        "sport_type": fit_meta["sport_type"],
+        "sub_sport": fit_meta["sub_sport"],
+        "modality": fit_meta["modality"],
+        "is_indoor": bool(fit_meta["is_indoor"]),
+    }
 
 
 def sync_glycemic_events_to_overlapping_walks(
@@ -714,10 +761,7 @@ def auto_import_garmin_workouts_for_dates(
 
     imported_walks: list[dict] = []
     for act in activities:
-        act_type = act.get("activityType")
-        if isinstance(act_type, dict):
-            act_type = act_type.get("typeKey")
-        if act_type not in ("walking", "hiking"):
+        if not is_supported_garmin_activity(act):
             continue
 
         activity_id = str(act.get("activityId") or "")

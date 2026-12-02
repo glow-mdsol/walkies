@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## About this project
 
-Walkies is an open-source web application for active walkers/hikers with diabetes across all regimens (Closed-Loop AID Pump such as MiniMed 780G / Tandem Control-IQ, Standard Pump, Multiple Daily Injections / MDI, and Non-Insulin / Lifestyle therapy, as well as Non-Diabetic CGM users). The app stores per-walk activity files as well as 24-hour Garmin 15-minute intraday step/activity epochs and multi-provider CGM/insulin streams (Medtronic CareLink, Dexcom Share/Clarity, Tandem t:connect), generating both per-walk and 24-hour / multi-day aggregate analyses.
+Walkies is an open-source web application for active individuals with diabetes across all regimens (Closed-Loop AID Pump such as MiniMed 780G / Tandem Control-IQ, Standard Pump, Multiple Daily Injections / MDI, and Non-Insulin / Lifestyle therapy, as well as Non-Diabetic CGM users) performing multi-sport exercise (walking, hiking, running, cycling, strength/resistance, HIIT, swimming, rowing, yoga, and indoor non-GPS workouts). The app stores per-activity telemetry files as well as 24-hour Garmin 15-minute intraday step/activity epochs and multi-provider CGM/insulin streams (Medtronic CareLink, Dexcom Share/Clarity, Tandem t:connect), generating both per-activity and 24-hour / multi-day aggregate analyses.
 
 ## Commands & Testing
 
@@ -77,23 +77,24 @@ walkies/
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/walks` | List all walks for authenticated user (newest-first) |
-| POST | `/api/walks/upload` | Multipart: `date` (YYYY-MM-DD), `name`, `files[]` (.fit, .csv, .gpx) |
-| DELETE | `/api/walks/{walk_id}` | Remove a walk folder, metadata, and analytics cache |
-| GET | `/api/walks/{walk_id}/analysis` | Full computed analysis payload (cached with ETag) |
-| POST | `/api/walks/{walk_id}/rename` | Rename a walk (updates meta.json and analytics DB) |
-| POST | `/api/walks/{walk_id}/rate` | Rate a walk 1–5 stars |
-| POST | `/api/walks/{walk_id}/share-links` | Generate public share link for a walk |
-| GET | `/api/walks/{walk_id}/share-links` | List active share links for walk |
-| GET | `/api/daily/{date}/analysis` | 24-hour epochal step/activity & CGM/insulin correlation (cached with ETag) |
+| GET | `/api/activities` (alias `/api/walks`) | List all activities for authenticated user (supports `?sport_type=` & `?modality=` filters) |
+| POST | `/api/activities/upload` (alias `/api/walks/upload`) | Multipart: `date` (YYYY-MM-DD), `name`, `files[]` (.fit, .csv, .gpx); extracts sport/modality/indoor metadata |
+| DELETE | `/api/activities/{id}` (alias `/api/walks/{walk_id}`) | Remove an activity folder, metadata, and analytics cache |
+| GET | `/api/activities/{id}/analysis-data` (alias `/api/walks/{walk_id}/analysis-data`) | Full computed multi-sport / indoor / `%HRR` analysis payload (cached with ETag) |
+| POST | `/api/activities/{id}/rename` (alias `/api/walks/{walk_id}/rename`) | Rename an activity (updates meta.json and analytics DB) |
+| POST | `/api/activities/{id}/rate` (alias `/api/walks/{walk_id}/rate`) | Rate an activity 1–5 stars |
+| POST | `/api/activities/{id}/modality` (alias `/api/walks/{walk_id}/modality`) | Override physiological modality (`aerobic`, `interval`, `resistance`, `mixed`, or `auto`) and recompute analytics |
+| POST | `/api/activities/{id}/share-links` (alias `/api/walks/{walk_id}/share-links`) | Generate public share link for an activity |
+| GET | `/api/activities/{id}/share-links` (alias `/api/walks/{walk_id}/share-links`) | List active share links for an activity |
+| GET | `/api/daily/{date}/analysis` | 24-hour epochal step/activity, paired sessions (`<=60 min`) & CGM/insulin correlation (cached with ETag) |
 | GET | `/api/daily/range` | Multi-day aggregate summary (`start_date`, `end_date` up to 90 days) |
 | POST | `/api/daily/share-links` | Generate public share link for a single day (`daily`) or date range (`range`) |
 | GET | `/api/daily/share-links` | List active share links for daily/range summaries |
 | DELETE | `/api/share-links/{token}` | Revoke a public share link |
-| GET | `/api/shared/{token}/analysis` | Public read-only analysis endpoint for walk, daily, or range share links |
-| GET/POST | `/api/user/settings` | Get/update user diabetic regimen, glucose unit (`mmol/L`/`mg/dL`), thresholds, `auto_fetch_garmin`, `max_auto_fetch_days`, and read-only `is_admin` role |
+| GET | `/api/shared/{token}/analysis` | Public read-only analysis endpoint for activity, daily, or range share links |
+| GET/POST | `/api/user/settings` | Get/update user diabetic regimen, glucose unit (`mmol/L`/`mg/dL`), thresholds, physiological profile (`age`, `max_hr`, `resting_hr`, `weight_kg`), `auto_fetch_garmin`, `max_auto_fetch_days`, and read-only `is_admin` role |
 | POST | `/api/garmin/login` | Authenticate Garmin Connect (supports 2FA / MFA verification) |
-| POST | `/api/garmin/sync` | Sync walking FIT files and 15-min intraday epochs from Garmin Connect (7-day default or up to 30-day custom range) |
+| POST | `/api/garmin/sync` | Sync all recorded multi-sport FIT activities and 15-min intraday epochs from Garmin Connect (7-day default or up to 30-day custom range) |
 | POST | `/api/garmin/auto-fetch` | On-demand selective historical Garmin epoch + walk fetch with negative caching (`provider_sync_coverage`), in-flight deduplication, and 401/429 cooldown guardrails |
 | GET | `/api/garmin/coverage` | Inspect `provider_sync_coverage` status and missing dates for a date range |
 | POST | `/api/carelink/upload-token` | Upload CareLink authentication token file |
