@@ -1,11 +1,37 @@
 import { useState, useEffect, useCallback } from 'react'
+import { FileSpreadsheet, Info, RefreshCw, Upload, Watch } from 'lucide-react'
 import { getModalityMeta, getSportMeta } from '../utils/activityTypes'
+import SportIcon from './SportIcon'
+import { useToast } from '../context/ToastContext'
 
 const today = () => new Date().toISOString().slice(0, 10)
 
-export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
-  // Mode: 'garmin' | 'manual' | 'telemetry'
-  const [mode, setMode] = useState(() => (garminEmail ? 'garmin' : 'manual'))
+/**
+ * Mode-scoped Upload/Import form:
+ * - scope="exercise": Garmin activity picker + Manual FIT/GPX/CSV workout upload
+ * - scope="lifestyle": Multi-provider 24h CGM / Pump CSV importer (CareLink, Dexcom Clarity, Tandem)
+ */
+export default function UploadForm({
+  onUploaded,
+  apiFetch,
+  garminEmail,
+  scope = 'exercise',
+  embedded = false,
+  onOpenSettings,
+}) {
+  const toast = useToast()
+  const [mode, setMode] = useState(() => {
+    if (scope === 'lifestyle') return 'telemetry'
+    return garminEmail ? 'garmin' : 'manual'
+  })
+
+  useEffect(() => {
+    if (scope === 'lifestyle') {
+      setMode('telemetry')
+    } else {
+      setMode((curr) => (curr === 'telemetry' ? (garminEmail ? 'garmin' : 'manual') : curr))
+    }
+  }, [scope, garminEmail])
 
   // Form fields
   const [name, setName] = useState('')
@@ -40,8 +66,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
       const acts = data.activities || []
       setActivities(acts)
 
-      // Pre-select first unimported activity of any sport if available
-      const firstUnimported = acts.find(a => !a.already_imported) || acts[0]
+      const firstUnimported = acts.find((a) => !a.already_imported) || acts[0]
       if (firstUnimported && !selectedActivityId) {
         setSelectedActivityId(String(firstUnimported.activity_id))
         setName(firstUnimported.name || 'Activity')
@@ -65,9 +90,9 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
 
   const handleActivitySelect = (activityId) => {
     setSelectedActivityId(activityId)
-    const act = activities.find(a => String(a.activity_id) === String(activityId))
+    const act = activities.find((a) => String(a.activity_id) === String(activityId))
     if (act) {
-      setName(act.name || 'Walk')
+      setName(act.name || 'Activity')
       if (act.date) {
         setDate(act.date)
         setDateSource('garmin')
@@ -97,7 +122,7 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
         }
       }
     } catch {
-      // silently ignore
+      // ignore preview parse errors
     }
   }
 
@@ -125,14 +150,15 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
           throw new Error(errData.detail || 'Failed to import Garmin activity')
         }
         const data = await res.json()
-        setMessage(`Successfully imported "${data.walk?.name || name}" for ${data.walk?.date || date}!`)
+        const msg = `Imported "${data.walk?.name || name}" (${data.walk?.date || date})`
+        toast.success('Garmin activity imported', msg)
         setName('')
         setDate(today())
         setDateSource(null)
         setCarelinkFile(null)
         setGpxFile(null)
         setSelectedActivityId('')
-        onUploaded()
+        onUploaded?.()
       } else if (mode === 'telemetry') {
         if (!telemetryFile) {
           throw new Error('Please choose a CareLink, Dexcom Clarity, or Tandem t:connect CSV file.')
@@ -147,14 +173,12 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
         if (!res.ok) {
           throw new Error(data.detail || 'Telemetry CSV import failed')
         }
-        setMessage(
-          `Imported ${data.events_ingested} records (${data.detected_provider?.toUpperCase()}, source unit: ${data.source_unit}) across ${data.days_updated} day(s) and updated ${data.walks_updated} walk(s)!`
-        )
+        const msg = `${data.events_ingested} records (${data.detected_provider?.toUpperCase()}, ${data.source_unit}) across ${data.days_updated} day(s)`
+        toast.success('CGM / Pump CSV imported', msg)
         setTelemetryFile(null)
         e.target.reset()
-        onUploaded()
+        onUploaded?.()
       } else {
-        // Manual file upload
         const form = new FormData()
         form.append('date', date)
         form.append('name', name)
@@ -170,88 +194,119 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
         const data = await res.json()
         const uploadedCount = data.uploaded?.length ?? 0
         const reusedCount = data.reused?.length ?? 0
-        const reusedText = reusedCount ? ` Reused ${reusedCount} Carelink file.` : ''
-        setMessage(`Uploaded ${uploadedCount} file(s) for ${data.date}.${reusedText}`)
+        const reusedText = reusedCount ? ` (reused ${reusedCount} CareLink file)` : ''
+        toast.success('Activity uploaded', `${uploadedCount} file(s) saved for ${data.date}${reusedText}`)
         setName('')
         setDate(today())
         setDateSource(null)
+        setDetectedFitMeta(null)
         setFitFile(null)
         setCarelinkFile(null)
         setGpxFile(null)
         e.target.reset()
-        onUploaded()
+        onUploaded?.()
       }
     } catch (err) {
       setMessage(`Error: ${err.message}`)
+      toast.error('Import failed', err.message)
     } finally {
       setUploading(false)
     }
   }
 
-  const selectedActivity = activities.find(a => String(a.activity_id) === String(selectedActivityId))
+  const selectedActivity = activities.find((a) => String(a.activity_id) === String(selectedActivityId))
 
-  return (
-    <section className="card upload-card" style={{ maxWidth: '640px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <h2 style={{ margin: 0 }}>{mode === 'telemetry' ? 'Import CGM / Pump CSV' : 'Add Activity'}</h2>
-
-        <div style={{ display: 'flex', gap: '0.35rem', background: 'var(--surface-tint)', padding: '0.2rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
+  const innerContent = (
+    <>
+      {scope === 'exercise' && (
+        <div
+          style={{
+            display: 'inline-flex',
+            gap: '0.25rem',
+            background: 'var(--surface-tint)',
+            padding: '0.22rem',
+            borderRadius: 'var(--radius)',
+            border: '1px solid var(--border)',
+            marginBottom: '1rem',
+          }}
+        >
           {garminEmail && (
             <button
               type="button"
-              className="btn-secondary"
               onClick={() => setMode('garmin')}
               style={{
-                padding: '0.3rem 0.75rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                padding: '0.38rem 0.8rem',
                 fontSize: '0.82rem',
-                borderRadius: '6px',
+                borderRadius: '7px',
                 border: 'none',
-                background: mode === 'garmin' ? 'var(--primary)' : 'transparent',
-                color: mode === 'garmin' ? '#fff' : 'var(--text)',
-                fontWeight: mode === 'garmin' ? 600 : 400,
+                cursor: 'pointer',
+                background: mode === 'garmin' ? 'var(--mode-accent)' : 'transparent',
+                color: mode === 'garmin' ? '#ffffff' : 'var(--text-secondary)',
+                fontWeight: 600,
               }}
             >
-              ⌚ Select from Garmin
+              <Watch size={14} />
+              <span>Select from Garmin</span>
             </button>
           )}
           <button
             type="button"
-            className="btn-secondary"
             onClick={() => setMode('manual')}
             style={{
-              padding: '0.3rem 0.75rem',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '0.38rem 0.8rem',
               fontSize: '0.82rem',
-              borderRadius: '6px',
+              borderRadius: '7px',
               border: 'none',
-              background: mode === 'manual' ? 'var(--primary)' : 'transparent',
-              color: mode === 'manual' ? '#fff' : 'var(--text)',
-              fontWeight: mode === 'manual' ? 600 : 400,
+              cursor: 'pointer',
+              background: mode === 'manual' ? 'var(--mode-accent)' : 'transparent',
+              color: mode === 'manual' ? '#ffffff' : 'var(--text-secondary)',
+              fontWeight: 600,
             }}
           >
-            📁 Upload FIT Activity
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setMode('telemetry')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.82rem',
-              borderRadius: '6px',
-              border: 'none',
-              background: mode === 'telemetry' ? 'var(--primary)' : 'transparent',
-              color: mode === 'telemetry' ? '#fff' : 'var(--text)',
-              fontWeight: mode === 'telemetry' ? 600 : 400,
-            }}
-          >
-            📊 Import CGM / Pump CSV
+            <Upload size={14} />
+            <span>Upload FIT Activity</span>
           </button>
         </div>
-      </div>
+      )}
 
-      {!garminEmail && (
-        <div style={{ padding: '0.65rem 0.85rem', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: 'var(--radius)', fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
-          💡 <strong>Pro Tip:</strong> Connect your Garmin account in <strong>⚙ Settings</strong> to automatically browse and import all your recorded activities with a single click.
+      {scope === 'exercise' && !garminEmail && (
+        <div
+          style={{
+            padding: '0.7rem 0.9rem',
+            background: 'var(--surface-tint)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius)',
+            fontSize: '0.81rem',
+            color: 'var(--text-secondary)',
+            marginBottom: '1rem',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '0.55rem',
+          }}
+        >
+          <Info size={16} style={{ color: 'var(--mode-accent)', flexShrink: 0, marginTop: 1 }} />
+          <div>
+            Connect Garmin Connect in{' '}
+            {onOpenSettings ? (
+              <button
+                type="button"
+                className="btn-back"
+                style={{ padding: 0, fontSize: '0.81rem' }}
+                onClick={() => onOpenSettings('garmin')}
+              >
+                Settings
+              </button>
+            ) : (
+              <strong>Settings</strong>
+            )}{' '}
+            to browse and import workouts with one click.
+          </div>
         </div>
       )}
 
@@ -262,17 +317,18 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
               <label htmlFor="telemetry-provider">Telemetry Source Format</label>
               <select
                 id="telemetry-provider"
-                className="setup-text-input"
+                className="ui-select"
                 value={telemetryProvider}
                 onChange={(e) => setTelemetryProvider(e.target.value)}
-                style={{ width: '100%', padding: '0.5rem', fontSize: '0.9rem' }}
+                style={{ width: '100%' }}
               >
-                <option value="auto">Auto-Detect (Medtronic CareLink, Dexcom Clarity, or Tandem t:connect)</option>
+                <option value="auto">Auto-Detect (CareLink, Dexcom Clarity, or Tandem t:connect)</option>
                 <option value="carelink">Medtronic CareLink CSV</option>
                 <option value="dexcom">Dexcom Clarity CSV (mg/dL or mmol/L)</option>
                 <option value="tandem">Tandem t:connect CSV</option>
               </select>
             </div>
+
             <div className="field">
               <label htmlFor="telemetry-csv">CSV Telemetry File</label>
               <input
@@ -283,183 +339,240 @@ export default function UploadForm({ onUploaded, apiFetch, garminEmail }) {
                 required
               />
               <span className="hint">
-                Imports 24-hour CGM readings, boluses, basal rates, carbs, and pump automation states into Daily Trends and overlapping activities.
+                Imports 24-hour CGM readings, boluses, basal rates, carbs, and closed-loop automation states into Lifestyle Daily Timeline, Multi-Day Trends, and overlapping workouts.
               </span>
             </div>
+
             <button
               type="submit"
               disabled={uploading || !telemetryFile}
               className="btn-primary"
-              style={{ padding: '0.6rem 1.4rem', fontSize: '0.95rem' }}
+              style={{ width: embedded ? '100%' : 'auto' }}
             >
-              {uploading ? 'Importing Telemetry…' : 'Import Telemetry CSV'}
+              <FileSpreadsheet size={15} />
+              <span>{uploading ? 'Importing Telemetry…' : 'Import Telemetry CSV'}</span>
             </button>
           </>
         ) : (
-        <>
-        {mode === 'garmin' && garminEmail ? (
-          <div className="field" style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-              <label htmlFor="garmin-activity-select" style={{ fontWeight: 600, color: 'var(--text)' }}>
-                Select Garmin Activity
-              </label>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={fetchGarminActivities}
-                disabled={loadingActivities}
-                style={{ padding: '0.2rem 0.55rem', fontSize: '0.75rem' }}
+          <>
+            {mode === 'garmin' && garminEmail ? (
+              <div
+                className="field"
+                style={{
+                  background: 'var(--surface-tint)',
+                  padding: '0.85rem',
+                  borderRadius: 'var(--radius)',
+                  border: '1px solid var(--border)',
+                }}
               >
-                {loadingActivities ? 'Loading...' : '🔄 Refresh List'}
-              </button>
-            </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                  <label htmlFor="garmin-activity-select" style={{ margin: 0 }}>
+                    Select Garmin Activity
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={fetchGarminActivities}
+                    disabled={loadingActivities}
+                    style={{ padding: '0.24rem 0.6rem', fontSize: '0.75rem' }}
+                  >
+                    <RefreshCw size={12} className={loadingActivities ? 'icon-spin' : ''} />
+                    <span>{loadingActivities ? 'Loading…' : 'Refresh'}</span>
+                  </button>
+                </div>
 
-            {loadingActivities && activities.length === 0 ? (
-              <div style={{ padding: '1rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                Fetching your recent Garmin activities...
-              </div>
-            ) : activitiesError ? (
-              <div style={{ padding: '0.75rem', background: '#fee2e2', color: '#991b1b', borderRadius: '6px', fontSize: '0.82rem' }}>
-                {activitiesError}
-              </div>
-            ) : activities.length === 0 ? (
-              <div style={{ padding: '0.75rem', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                No recent activities found on your Garmin account.
+                {loadingActivities && activities.length === 0 ? (
+                  <div style={{ padding: '0.9rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                    Fetching your recent Garmin activities…
+                  </div>
+                ) : activitiesError ? (
+                  <div
+                    style={{
+                      padding: '0.7rem',
+                      background: 'var(--status-danger-bg)',
+                      color: 'var(--status-danger)',
+                      border: '1px solid var(--status-danger-border)',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: '0.82rem',
+                    }}
+                  >
+                    {activitiesError}
+                  </div>
+                ) : activities.length === 0 ? (
+                  <div style={{ padding: '0.7rem', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                    No recent activities found on your Garmin account.
+                  </div>
+                ) : (
+                  <>
+                    <select
+                      id="garmin-activity-select"
+                      className="ui-select"
+                      value={selectedActivityId}
+                      onChange={(e) => handleActivitySelect(e.target.value)}
+                      required
+                      style={{ width: '100%' }}
+                    >
+                      <option value="" disabled>
+                        -- Choose an activity from Garmin --
+                      </option>
+                      {activities.map((act) => (
+                        <option key={act.activity_id} value={act.activity_id}>
+                          {act.already_imported ? '[Imported] ' : ''}
+                          {act.name} — {act.date} ({act.distance_km ? `${act.distance_km} km` : ''}
+                          {act.duration_min ? `${act.distance_km ? ', ' : ''}${act.duration_min} min` : ''}) [{act.activity_type}]
+                        </option>
+                      ))}
+                    </select>
+
+                    {selectedActivity && (
+                      <div
+                        style={{
+                          marginTop: '0.65rem',
+                          padding: '0.65rem 0.85rem',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          fontSize: '0.82rem',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(105px, 1fr))',
+                          gap: '0.5rem',
+                        }}
+                      >
+                        <div>
+                          <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem' }}>Distance</span>
+                          <strong className="mono-num">
+                            {selectedActivity.distance_km ? `${selectedActivity.distance_km} km` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem' }}>Duration</span>
+                          <strong className="mono-num">
+                            {selectedActivity.duration_min ? `${selectedActivity.duration_min} min` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem' }}>Avg HR</span>
+                          <strong className="mono-num">
+                            {selectedActivity.avg_hr ? `${selectedActivity.avg_hr} bpm` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem' }}>Status</span>
+                          <strong style={{ color: selectedActivity.already_imported ? 'var(--status-ok)' : 'var(--mode-accent)' }}>
+                            {selectedActivity.already_imported ? 'In library' : 'Ready'}
+                          </strong>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ) : (
-              <>
-                <select
-                  id="garmin-activity-select"
-                  className="setup-text-input"
-                  value={selectedActivityId}
-                  onChange={e => handleActivitySelect(e.target.value)}
-                  required
-                  style={{ width: '100%', padding: '0.5rem', fontSize: '0.9rem' }}
-                >
-                  <option value="" disabled>-- Choose an activity from Garmin --</option>
-                  {activities.map(act => (
-                    <option key={act.activity_id} value={act.activity_id}>
-                      {act.already_imported ? '✓ [Imported] ' : ''}
-                      {act.name} — {act.date} ({act.distance_km ? `${act.distance_km} km` : ''}{act.duration_min ? `, ${act.duration_min} min` : ''}) [{act.activity_type}]
-                    </option>
-                  ))}
-                </select>
-
-                {selectedActivity && (
-                  <div style={{ marginTop: '0.75rem', padding: '0.65rem 0.85rem', background: '#fff', border: '1px solid var(--border)', borderRadius: '6px', fontSize: '0.82rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '0.5rem' }}>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.72rem' }}>Distance</span>
-                      <strong>{selectedActivity.distance_km ? `${selectedActivity.distance_km} km` : '—'}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.72rem' }}>Duration</span>
-                      <strong>{selectedActivity.duration_min ? `${selectedActivity.duration_min} mins` : '—'}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.72rem' }}>Avg Heart Rate</span>
-                      <strong>{selectedActivity.avg_hr ? `${selectedActivity.avg_hr} bpm` : '—'}</strong>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.72rem' }}>Status</span>
-                      <strong style={{ color: selectedActivity.already_imported ? '#16a34a' : 'var(--primary)' }}>
-                        {selectedActivity.already_imported ? 'Already in library' : 'Ready to import'}
-                      </strong>
-                    </div>
+              <div className="field">
+                <label htmlFor="walk-fit">Garmin FIT File</label>
+                <input id="walk-fit" type="file" accept=".fit" onChange={handleFitChange} required />
+                {detectedFitMeta && (
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.4rem' }}>
+                    <span className="badge-pill">
+                      <SportIcon sportType={detectedFitMeta.sport_type} size={13} />
+                      <span>{getSportMeta(detectedFitMeta.sport_type).label}</span>
+                    </span>
+                    <span className={`badge-pill ${getModalityMeta(detectedFitMeta.modality).badgeClass}`}>
+                      {getModalityMeta(detectedFitMeta.modality).label}
+                    </span>
+                    {detectedFitMeta.is_indoor && <span className="badge-pill">Indoor / Non-GPS</span>}
                   </div>
-                )}
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="field">
-            <label htmlFor="walk-fit">Garmin FIT File</label>
-            <input
-              id="walk-fit"
-              type="file"
-              accept=".fit"
-              onChange={handleFitChange}
-              required
-            />
-            {detectedFitMeta && (
-              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.4rem' }}>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: '#f1f5f9', border: '1px solid #cbd5e1' }}>
-                  {getSportMeta(detectedFitMeta.sport_type).icon} {getSportMeta(detectedFitMeta.sport_type).label}
-                </span>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: getModalityMeta(detectedFitMeta.modality).bg, color: getModalityMeta(detectedFitMeta.modality).color, border: `1px solid ${getModalityMeta(detectedFitMeta.modality).border}` }}>
-                  {getModalityMeta(detectedFitMeta.modality).label}
-                </span>
-                {detectedFitMeta.is_indoor && (
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.15rem 0.5rem', borderRadius: '999px', background: '#f8fafc', border: '1px solid #cbd5e1', color: '#475569' }}>
-                    Indoor / Non-GPS
-                  </span>
                 )}
               </div>
             )}
-          </div>
-        )}
 
-        <div className="field">
-          <label htmlFor="walk-name">Activity Name</label>
-          <input
-            id="walk-name"
-            type="text"
-            value={name}
-            onChange={e => setName(e.target.value)}
-            placeholder="e.g. Morning Tempo Run, Gym Strength, Hill Walk"
-            required={mode === 'garmin'}
-          />
-        </div>
+            <div className="field">
+              <label htmlFor="walk-name">Activity Name</label>
+              <input
+                id="walk-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Morning Tempo Run, Gym Strength, Hill Walk"
+                required={mode === 'garmin'}
+              />
+            </div>
 
-        <div className="field">
-          <label htmlFor="walk-date">Date</label>
-          <input
-            id="walk-date"
-            type="date"
-            value={date}
-            onChange={e => { setDate(e.target.value); setDateSource(null) }}
-            required
-          />
-          {dateSource === 'fit' && <span className="hint detected">Detected from FIT file</span>}
-          {dateSource === 'garmin' && <span className="hint detected" style={{ color: 'var(--primary)' }}>Detected from Garmin activity</span>}
-        </div>
+            <div className="field">
+              <label htmlFor="walk-date">Date</label>
+              <input
+                id="walk-date"
+                type="date"
+                value={date}
+                onChange={(e) => {
+                  setDate(e.target.value)
+                  setDateSource(null)
+                }}
+                required
+              />
+              {dateSource === 'fit' && <span className="hint detected">Detected from FIT file</span>}
+              {dateSource === 'garmin' && <span className="hint detected">Detected from Garmin activity</span>}
+            </div>
 
-        <div className="field">
-          <label htmlFor="walk-carelink">CareLink CSV Export <span className="optional">(optional)</span></label>
-          <input
-            id="walk-carelink"
-            type="file"
-            accept=".csv"
-            onChange={e => setCarelinkFile(e.target.files[0] ?? null)}
-          />
-          <span className="hint">Optional if CareLink automated sync is enabled or an existing file covers this activity</span>
-        </div>
+            <div className="field">
+              <label htmlFor="walk-carelink">
+                CareLink CSV Overlay <span className="optional">(optional)</span>
+              </label>
+              <input
+                id="walk-carelink"
+                type="file"
+                accept=".csv"
+                onChange={(e) => setCarelinkFile(e.target.files[0] ?? null)}
+              />
+              <span className="hint">Optional if automated CGM sync is enabled or an existing CSV covers this date.</span>
+            </div>
 
-        <div className="field">
-          <label htmlFor="walk-gpx">
-            GPX Route <span className="optional">(optional)</span>
-          </label>
-          <input
-            id="walk-gpx"
-            type="file"
-            accept=".gpx"
-            onChange={e => setGpxFile(e.target.files[0] ?? null)}
-          />
-        </div>
+            <div className="field">
+              <label htmlFor="walk-gpx">
+                GPX Route <span className="optional">(optional)</span>
+              </label>
+              <input
+                id="walk-gpx"
+                type="file"
+                accept=".gpx"
+                onChange={(e) => setGpxFile(e.target.files[0] ?? null)}
+              />
+            </div>
 
-        <button
-          type="submit"
-          disabled={uploading || (mode === 'garmin' && (!selectedActivityId || loadingActivities))}
-          className="btn-primary"
-          style={{ padding: '0.6rem 1.4rem', fontSize: '0.95rem' }}
-        >
-          {uploading
-            ? (mode === 'garmin' ? 'Importing from Garmin…' : 'Uploading…')
-            : (mode === 'garmin' ? 'Import Activity from Garmin' : 'Upload Activity')}
-        </button>
-        </>
+            <button
+              type="submit"
+              disabled={uploading || (mode === 'garmin' && (!selectedActivityId || loadingActivities))}
+              className="btn-primary"
+              style={{ width: embedded ? '100%' : 'auto' }}
+            >
+              <Upload size={15} />
+              <span>
+                {uploading
+                  ? mode === 'garmin'
+                    ? 'Importing from Garmin…'
+                    : 'Uploading…'
+                  : mode === 'garmin'
+                    ? 'Import Activity from Garmin'
+                    : 'Upload Activity'}
+              </span>
+            </button>
+          </>
         )}
       </form>
-      {message && <p className={message.startsWith('Error') ? 'msg-error' : 'msg-ok'} style={{ marginTop: '1rem' }}>{message}</p>}
+      {message && (
+        <p className={message.startsWith('Error') ? 'msg-error' : 'msg-ok'} style={{ marginTop: '0.85rem' }}>
+          {message}
+        </p>
+      )}
+    </>
+  )
+
+  if (embedded) return innerContent
+
+  return (
+    <section className="card upload-card" style={{ maxWidth: 640 }}>
+      <h2>{scope === 'lifestyle' ? 'Import CGM / Pump CSV' : 'Add Activity'}</h2>
+      {innerContent}
     </section>
   )
 }

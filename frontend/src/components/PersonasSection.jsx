@@ -1,54 +1,87 @@
 import { useState } from 'react'
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Footprints,
+  HeartHandshake,
+  Stethoscope,
+  Syringe,
+} from 'lucide-react'
 
 const STATUS = {
-  full:    { label: 'Fully supported',   bg: 'var(--primary-subtle)', color: 'var(--primary)' },
-  partial: { label: 'Partly supported',  bg: 'rgba(209,106,0,0.10)',  color: '#d16a00' },
-  planned: { label: 'Planned',           bg: 'rgba(190,47,47,0.08)',  color: '#be2f2f' },
+  full: {
+    label: 'Fully supported',
+    bg: 'var(--status-ok-bg)',
+    color: 'var(--status-ok)',
+    border: 'var(--status-ok-border)',
+  },
+  partial: {
+    label: 'Supported',
+    bg: 'var(--status-info-bg)',
+    color: 'var(--status-info)',
+    border: 'var(--status-info-border)',
+  },
+  planned: {
+    label: 'Growing',
+    bg: 'var(--status-warn-bg)',
+    color: 'var(--status-warn)',
+    border: 'var(--status-warn-border)',
+  },
 }
 
 const PRIMARY_PERSONAS = [
   {
     id: 'pump',
     status: 'full',
-    role: 'Diabetic — Pump / Closed-Loop',
-    quote: '"I want to see how my closed-loop pump behaves when I climb hills, and evaluate if it successfully prevents hypos during and after my walks."',
+    Icon: Cpu,
+    role: 'Diabetic — Pump / Closed-Loop AID',
+    quote:
+      '"I want to see how my closed-loop pump behaves during hills, runs, and strength training, and whether SmartGuard or Control-IQ prevents late hypos."',
     needs: [
       'Overlay SmartGuard / auto-suspend events on glucose + HR charts',
-      'IOB estimation and insulin-stress-effect amplification at walk start',
-      'Post-walk and overnight windows for late-onset exercise lag hypo',
+      'IOB estimation, %HRR intensity zones, and exercise hypo risk alerts',
+      '24-hour lifestyle epochs and overnight windows for delayed glycemic lag',
     ],
   },
   {
     id: 'mdi',
-    status: 'partial',
-    role: 'Diabetic — Basal/Bolus (MDI)',
-    quote: '"I don\'t wear a pump, but I monitor my glucose constantly. I need to know how my pre-walk meal injection affects my glucose trend while hiking."',
+    status: 'full',
+    Icon: Syringe,
+    role: 'Diabetic — Basal / Bolus (MDI)',
+    quote:
+      '"I wear a CGM without a pump. I need to see how pre-workout boluses and everyday walking steps drive glucose drop rates."',
     needs: [
-      'Log or import pen doses and align them to walk onset',
-      'Glucose drop-rate analytics and rescue-carb timing',
-      'Configurable fast-acting insulin decay profiles (NovoRapid, Fiasp…)',
+      'Dexcom Share / Clarity & multi-provider CGM ingestion aligned to sessions',
+      'Configurable rapid-acting insulin decay profiles (NovoRapid, Fiasp, Humalog)',
+      'Post-workout recovery carb guidance tailored to modality and body weight',
     ],
   },
   {
     id: 'cgm',
-    status: 'planned',
-    role: 'Non-Diabetic — with CGM',
-    quote: '"I wear a glucose sensor for endurance training and metabolic health. I want to optimise my fueling strategy and see when my energy levels dip."',
+    status: 'partial',
+    Icon: Activity,
+    role: 'Non-Diabetic — Metabolic & CGM Athlete',
+    quote:
+      '"I track endurance and interval sessions with a CGM to understand fueling stability, heart rate drift, and 24-hour movement recovery."',
     needs: [
-      'Match glucose spikes and dips to carbohydrate intake timing',
-      'Metabolic efficiency analysis across pace, terrain, and pre-walk meals',
-      'Clean dashboard — no insulin charts, no clinical hypo/hyper alerts',
+      'Multi-sport FIT telemetry across walking, running, cycling, HIIT & indoor sessions',
+      'Glucose stability across intensity zones without pump-only clutter',
+      '15-minute intraday step & activity correlation over multi-day trends',
     ],
   },
   {
     id: 'trad',
     status: 'partial',
-    role: 'Non-Diabetic — Traditional Walker',
-    quote: '"I just want to track my walks, look at my route on a map, analyse my heart rate zones, and see how stress affects my performance."',
+    Icon: Footprints,
+    role: 'Garmin Multi-Sport Athlete',
+    quote:
+      '"I want clean GPS route comparisons, personalized %HRR zones, HR decoupling, and indoor workout analysis in one fast dashboard."',
     needs: [
-      'Heart rate zones, pace, and altitude charted against distance',
-      'Stress and decoupling analysis — observed HR vs expected HR',
-      'Interactive GPS map coloured by HR zone with distance markers',
+      'Heart rate reserve (%HRR), pace, power, and elevation analytics',
+      'Interactive GPS map colored by HR zone + recurring Route Compare',
+      'Automatic indoor non-GPS time-axis fallback for gym & treadmill sessions',
     ],
   },
 ]
@@ -56,86 +89,121 @@ const PRIMARY_PERSONAS = [
 const SECONDARY_PERSONAS = [
   {
     id: 'hcp',
+    Icon: Stethoscope,
     role: 'Healthcare Provider / Endocrinologist',
-    quote: '"I want consolidated, context-rich exercise reports during clinic visits to help adjust daily basal rates and exercise parameters."',
+    quote:
+      '"I want consolidated, context-rich exercise and 24-hour TIR reports during clinic visits to refine basal and exercise settings."',
     needs: [
-      'Aggregated TIR, hypo count, and hyper count for each walk window',
-      'Shareable standalone HTML exports — no account required to view',
+      'ATTD-aligned Time In Range, hypo/hyper events, and modality breakdowns',
+      'Read-only shareable links — zero account or login required',
     ],
   },
   {
     id: 'carer',
+    Icon: HeartHandshake,
     role: 'Caregiver / Partner',
-    quote: '"I want peace of mind when they\'re out on solo hikes, and to know what to expect when they recover overnight."',
+    quote:
+      '"I want peace of mind during solo workouts and clear visibility into overnight hypoglycemia risk."',
     needs: [
-      'Mobile-friendly read-only share links — no login needed',
-      'Nocturnal hypo risk summary and suggested overnight alarm window',
+      'Mobile-friendly read-only share links with Light & Dark themes',
+      'Nocturnal hypo risk summary and bedtime recovery guidance',
     ],
   },
 ]
 
 function StatusPill({ status }) {
   const s = STATUS[status]
+  if (!s) return null
   return (
-    <span style={{
-      display: 'inline-block',
-      fontSize: '0.72rem',
-      fontWeight: 600,
-      letterSpacing: '0.03em',
-      textTransform: 'uppercase',
-      padding: '0.2rem 0.55rem',
-      borderRadius: '20px',
-      background: s.bg,
-      color: s.color,
-      whiteSpace: 'nowrap',
-      flexShrink: 0,
-    }}>
+    <span
+      style={{
+        display: 'inline-block',
+        fontSize: '0.68rem',
+        fontWeight: 700,
+        letterSpacing: '0.04em',
+        textTransform: 'uppercase',
+        padding: '0.18rem 0.55rem',
+        borderRadius: '999px',
+        background: s.bg,
+        color: s.color,
+        border: `1px solid ${s.border}`,
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+      }}
+    >
       {s.label}
     </span>
   )
 }
 
 function PersonaCard({ persona, secondary = false }) {
+  const { Icon } = persona
   return (
-    <div style={{
-      background: 'var(--surface)',
-      border: '1px solid var(--border)',
-      borderRadius: 'var(--radius-lg)',
-      boxShadow: 'var(--shadow-sm)',
-      padding: secondary ? '1rem 1.15rem' : '1.1rem 1.25rem',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '0.6rem',
-    }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem' }}>
-        <span style={{
-          fontSize: secondary ? '0.85rem' : '0.9rem',
-          fontWeight: 700,
-          color: 'var(--text)',
-          lineHeight: 1.3,
-        }}>
-          {persona.role}
-        </span>
-        {persona.status && <StatusPill status={persona.status} />}
-      </div>
-      <p style={{
-        fontSize: '0.83rem',
-        color: 'var(--text-muted)',
-        fontStyle: 'italic',
-        lineHeight: 1.5,
-        margin: 0,
-      }}>
-        {persona.quote}
-      </p>
-      <ul style={{
-        paddingLeft: '1.1rem',
-        margin: 0,
+    <div
+      style={{
+        background: 'var(--surface)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--radius-lg)',
+        boxShadow: 'var(--shadow-sm)',
+        padding: secondary ? '1rem 1.15rem' : '1.1rem 1.25rem',
         display: 'flex',
         flexDirection: 'column',
-        gap: '0.2rem',
-      }}>
+        gap: '0.6rem',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+          <span
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 8,
+              background: 'var(--surface-tint)',
+              border: '1px solid var(--border)',
+              color: 'var(--mode-accent)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Icon size={15} />
+          </span>
+          <span
+            style={{
+              fontSize: secondary ? '0.86rem' : '0.9rem',
+              fontWeight: 700,
+              color: 'var(--text)',
+              lineHeight: 1.3,
+            }}
+          >
+            {persona.role}
+          </span>
+        </div>
+        {persona.status && <StatusPill status={persona.status} />}
+      </div>
+      <p
+        style={{
+          fontSize: '0.82rem',
+          color: 'var(--text-muted)',
+          fontStyle: 'italic',
+          lineHeight: 1.5,
+          margin: 0,
+        }}
+      >
+        {persona.quote}
+      </p>
+      <ul
+        style={{
+          paddingLeft: '1.1rem',
+          margin: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.25rem',
+        }}
+      >
         {persona.needs.map((need, i) => (
-          <li key={i} style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+          <li key={i} style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
             {need}
           </li>
         ))}
@@ -151,72 +219,71 @@ export default function PersonasSection() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <button
-          onClick={() => setOpen(o => !o)}
-          style={{
-            background: 'none',
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius)',
-            padding: '0.45rem 1rem',
-            fontSize: '0.83rem',
-            fontWeight: 500,
-            color: 'var(--text-muted)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            transition: 'color 0.15s, border-color 0.15s',
-          }}
-          onMouseEnter={e => { e.currentTarget.style.color = 'var(--text)'; e.currentTarget.style.borderColor = 'var(--text-muted)' }}
-          onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.borderColor = 'var(--border)' }}
+          type="button"
+          className="btn-secondary"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
         >
-          {open ? '▲' : '▼'} Who is this for?
+          {open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          <span>Who is Walkies designed for?</span>
         </button>
       </div>
-      {open && <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      <div>
-        <p style={{
-          fontSize: '0.75rem',
-          fontWeight: 700,
-          letterSpacing: '0.08em',
-          textTransform: 'uppercase',
-          color: 'var(--primary)',
-          marginBottom: '0.5rem',
-        }}>
-          Who it's for
-        </p>
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-          gap: '0.75rem',
-        }}>
-          {PRIMARY_PERSONAS.map(p => (
-            <PersonaCard key={p.id} persona={p} />
-          ))}
-        </div>
-      </div>
 
-      <div>
-        <p style={{
-          fontSize: '0.75rem',
-          fontWeight: 700,
-          letterSpacing: '0.08em',
-          textTransform: 'uppercase',
-          color: 'var(--text-faint)',
-          marginBottom: '0.5rem',
-        }}>
-          Also designed for
-        </p>
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
-          gap: '0.75rem',
-        }}>
-          {SECONDARY_PERSONAS.map(p => (
-            <PersonaCard key={p.id} persona={p} secondary />
-          ))}
+      {open && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.35rem' }}>
+          <div>
+            <p
+              style={{
+                fontSize: '0.73rem',
+                fontWeight: 700,
+                letterSpacing: '0.08em',
+                textTransform: 'uppercase',
+                color: 'var(--mode-accent)',
+                marginBottom: '0.6rem',
+              }}
+            >
+              Built for Active &amp; Glycemic Self-Management
+            </p>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                gap: '0.75rem',
+              }}
+            >
+              {PRIMARY_PERSONAS.map((p) => (
+                <PersonaCard key={p.id} persona={p} />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <p
+              style={{
+                fontSize: '0.73rem',
+                fontWeight: 700,
+                letterSpacing: '0.08em',
+                textTransform: 'uppercase',
+                color: 'var(--text-muted)',
+                marginBottom: '0.6rem',
+              }}
+            >
+              Clinical &amp; Care Team Sharing
+            </p>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                gap: '0.75rem',
+              }}
+            >
+              {SECONDARY_PERSONAS.map((p) => (
+                <PersonaCard key={p.id} persona={p} secondary />
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
-      </div>}
+      )}
     </div>
   )
 }

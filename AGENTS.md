@@ -189,6 +189,11 @@ If `task` is installed:
 - **Indoor Time-Axis & `%HRR` Zones**: Non-GPS workouts fall back to `xAxisMode="time"` (`elapsed_min`), power or HR-drift decoupling, and time-indexed insulin potentiation. `user_settings` stores optional `age`, `max_hr`, `resting_hr`, and `weight_kg` (validated `max_hr - resting_hr >= 20`) to compute ACSM Karvonen `%HRR` zones (with Tanaka `208 - 0.7 * age` and `daily_wellness_summaries.resting_hr` fallbacks) and Scott et al. (2021) `0.4 g/kg` bedtime recovery carbs.
 - **Paired Session Detection & Cache Version**: Same-day consecutive activities within `<=60 min` emit `pairedSessions` / `paired_sessions` (e.g., `resistance_before_aerobic`, Yardley et al. 2012). `ANALYTICS_VERSION` is `"2026-11-29-v4"` with settings- and sibling-aware cache fingerprinting.
 
+### 7. Dual-Mode Exercise & Lifestyle UI Shell (`006-dual-mode-ui-redesign`)
+- **Mode Separation**: Sticky `Walkies` header features a top-level **Mode Switcher** (`Exercise` | `Lifestyle`, persisted via `localStorage['walkies.appMode']` and mirrored to `data-mode`) with emerald vs. indigo mode accents and mode-scoped sub-navigation (`Exercise`: `Activities` | `Routes` + `+ Add Activity`; `Lifestyle`: `Daily Timeline` | `Multi-Day Trends` + `+ Import CGM CSV`).
+- **Clinical-Athletic Light + Dark Theme**: Semantic CSS variables (`[data-theme="light" | "dark"]`, pre-paint init in `frontend/index.html`), `Inter` + `JetBrains Mono` (`tabular-nums`), `lucide-react` icons (`SportIcon.jsx`), and `useChartTheme()` in `ThemeContext.jsx` for dark-mode-safe Recharts.
+- **Drawers, Popovers & Non-Blocking UX**: `SyncDrawer.jsx`, mode-scoped `ImportDrawer.jsx`, compact `SharePopover.jsx`, and `ToastContext.jsx` + `ConfirmContext.jsx` replace legacy inline sync/share panels and all native `window.alert()` / `window.confirm()` dialogs while keeping public `?share=` links strictly read-only.
+
 ---
 
 ## 5. Workflow, Branching & Scope Discipline

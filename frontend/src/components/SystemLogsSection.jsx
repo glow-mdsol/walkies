@@ -1,6 +1,24 @@
 import { useState, useEffect, useCallback } from 'react'
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FlaskConical,
+  KeyRound,
+  Radio,
+  RefreshCw,
+  ScrollText,
+  Server,
+  Shield,
+  Trash2,
+  User,
+} from 'lucide-react'
+import { useConfirm } from '../context/ConfirmContext'
+import { useToast } from '../context/ToastContext'
 
 export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = false }) {
+  const confirm = useConfirm()
+  const toast = useToast()
   const [isAdmin, setIsAdmin] = useState(initialIsAdmin)
   const [targetUserSub, setTargetUserSub] = useState('')
   const [logs, setLogs] = useState([])
@@ -114,7 +132,13 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
       }
     }
 
-    if (!window.confirm(confirmMsg)) return
+    const ok = await confirm({
+      title: 'Clear diagnostic logs?',
+      description: confirmMsg,
+      confirmLabel: 'Clear Logs',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       const res = await apiFetch('/api/system/logs/clear', {
         method: 'POST',
@@ -122,10 +146,13 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
         body: JSON.stringify(payload),
       })
       if (res.ok) {
+        toast.success('Diagnostic logs cleared')
         fetchLogs()
+      } else {
+        throw new Error(`HTTP ${res.status}`)
       }
     } catch (err) {
-      alert(`Error clearing logs: ${err.message}`)
+      toast.error('Error clearing logs', err.message)
     }
   }
 
@@ -164,10 +191,11 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
       })
       if (res.ok) {
         setShowSimulate(false)
+        toast.success('Test diagnostic log emitted')
         fetchLogs()
       }
     } catch (err) {
-      alert(`Simulation error: ${err.message}`)
+      toast.error('Simulation error', err.message)
     }
   }
 
@@ -181,32 +209,29 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
       {/* Scope Header */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', paddingBottom: '0.25rem' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1.25rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, fontSize: '1.12rem', color: 'var(--text)' }}>
               {isAdmin ? 'Admin Diagnostic Console' : 'My Diagnostic Logs'}
             </h3>
             {isAdmin && (
-              <span style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.25rem',
-                padding: '0.15rem 0.55rem',
-                borderRadius: '9999px',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                background: '#e0f2fe',
-                color: '#0369a1',
-                border: '1px solid #bae6fd',
-              }}>
-                🛡️ Administrator Mode
+              <span
+                className="badge-pill"
+                style={{
+                  background: 'var(--status-info-bg)',
+                  color: 'var(--status-info)',
+                  borderColor: 'var(--status-info-border)',
+                }}
+              >
+                <Shield size={12} />
+                <span>Administrator Mode</span>
               </span>
             )}
           </div>
-          <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          <p style={{ margin: '0.25rem 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
             {isAdmin
               ? 'Cross-tenant diagnostic event stream across all users and platform subsystems.'
               : 'Diagnostic events, synchronization traces, and errors scoped strictly to your account.'}
@@ -215,146 +240,129 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
       </div>
 
       {/* Overview & Quick Metrics */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
-        <div
+      <div className="kpi-strip">
+        <button
+          type="button"
+          className="kpi-card"
           onClick={() => setFilterMode('all')}
           style={{
-            background: filterMode === 'all' ? 'var(--primary-subtle)' : '#fff',
-            border: `1px solid ${filterMode === 'all' ? 'var(--primary)' : 'var(--border)'}`,
-            borderRadius: 'var(--radius)',
-            padding: '0.85rem 1rem',
+            textAlign: 'left',
             cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            background: filterMode === 'all' ? 'var(--mode-accent-soft)' : 'var(--surface)',
+            borderColor: filterMode === 'all' ? 'var(--mode-accent-border)' : 'var(--border)',
           }}
         >
-          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Total Logs
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 700, color: 'var(--text)', marginTop: '0.2rem' }}>
-            {summary.total_logs}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>All recorded events</div>
-        </div>
+          <span className="kpi-label">
+            <ScrollText size={13} /> Total Logs
+          </span>
+          <span className="kpi-value">{summary.total_logs}</span>
+          <span className="kpi-sub">All recorded events</span>
+        </button>
 
-        <div
+        <button
+          type="button"
+          className="kpi-card"
           onClick={() => setFilterMode('auth_only')}
           style={{
-            background: filterMode === 'auth_only' ? '#fee2e2' : summary.auth_issues_count > 0 ? '#fff5f5' : '#fff',
-            border: `1px solid ${filterMode === 'auth_only' ? '#ef4444' : summary.auth_issues_count > 0 ? '#fca5a5' : 'var(--border)'}`,
-            borderRadius: 'var(--radius)',
-            padding: '0.85rem 1rem',
+            textAlign: 'left',
             cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            background: filterMode === 'auth_only' || summary.auth_issues_count > 0 ? 'var(--status-danger-bg)' : 'var(--surface)',
+            borderColor: filterMode === 'auth_only' || summary.auth_issues_count > 0 ? 'var(--status-danger-border)' : 'var(--border)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.78rem', color: summary.auth_issues_count > 0 ? '#991b1b' : 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>
-              🔐 Auth Issues
-            </span>
-            {summary.auth_issues_count > 0 && (
-              <span style={{ fontSize: '0.65rem', background: '#dc2626', color: '#fff', padding: '0.1rem 0.45rem', borderRadius: '10px', fontWeight: 700 }}>
-                Action Needed
-              </span>
-            )}
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 700, color: summary.auth_issues_count > 0 ? '#dc2626' : 'var(--text)', marginTop: '0.2rem' }}>
+          <span className="kpi-label" style={{ color: summary.auth_issues_count > 0 ? 'var(--status-danger)' : undefined }}>
+            <KeyRound size={13} /> Auth Issues
+          </span>
+          <span className="kpi-value" style={{ color: summary.auth_issues_count > 0 ? 'var(--status-danger)' : undefined }}>
             {summary.auth_issues_count}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: summary.auth_issues_count > 0 ? '#b91c1c' : 'var(--text-muted)', marginTop: '0.15rem' }}>
-            Credentials & tokens
-          </div>
-        </div>
+          </span>
+          <span className="kpi-sub">Credentials &amp; tokens</span>
+        </button>
 
-        <div
+        <button
+          type="button"
+          className="kpi-card"
           onClick={() => setFilterMode('connection_only')}
           style={{
-            background: filterMode === 'connection_only' ? '#fef3c7' : '#fff',
-            border: `1px solid ${filterMode === 'connection_only' ? '#f59e0b' : 'var(--border)'}`,
-            borderRadius: 'var(--radius)',
-            padding: '0.85rem 1rem',
+            textAlign: 'left',
             cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            background: filterMode === 'connection_only' ? 'var(--status-warn-bg)' : 'var(--surface)',
+            borderColor: filterMode === 'connection_only' ? 'var(--status-warn-border)' : 'var(--border)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>
-              📡 Connection (OK)
-            </span>
-            <span style={{ fontSize: '0.65rem', background: '#e0e7ff', color: '#3730a3', padding: '0.1rem 0.45rem', borderRadius: '10px', fontWeight: 600 }}>
-              Transient
-            </span>
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 700, color: 'var(--text)', marginTop: '0.2rem' }}>
-            {summary.connection_issues_count}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
-            Timeouts & gateways
-          </div>
-        </div>
+          <span className="kpi-label">
+            <Radio size={13} /> Connection (Transient)
+          </span>
+          <span className="kpi-value">{summary.connection_issues_count}</span>
+          <span className="kpi-sub">Timeouts &amp; gateways</span>
+        </button>
 
-        <div
+        <button
+          type="button"
+          className="kpi-card"
           onClick={() => setFilterMode('errors')}
           style={{
-            background: filterMode === 'errors' ? '#fef2f2' : '#fff',
-            border: `1px solid ${filterMode === 'errors' ? '#dc2626' : 'var(--border)'}`,
-            borderRadius: 'var(--radius)',
-            padding: '0.85rem 1rem',
+            textAlign: 'left',
             cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            background: filterMode === 'errors' ? 'var(--status-danger-bg)' : 'var(--surface)',
+            borderColor: filterMode === 'errors' ? 'var(--status-danger-border)' : 'var(--border)',
           }}
         >
-          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase' }}>
-            ⚠️ Errors & Warnings
-          </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 700, color: summary.error_count > 0 ? '#dc2626' : 'var(--text)', marginTop: '0.2rem' }}>
+          <span className="kpi-label">
+            <AlertTriangle size={13} /> Errors &amp; Warnings
+          </span>
+          <span className="kpi-value" style={{ color: summary.error_count > 0 ? 'var(--status-danger)' : undefined }}>
             {summary.error_count + summary.warning_count}
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+          </span>
+          <span className="kpi-sub">
             {summary.error_count} errors, {summary.warning_count} warnings
-          </div>
-        </div>
+          </span>
+        </button>
       </div>
 
       {/* Filter Toolbar */}
-      <div style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+      <div
+        style={{
+          background: 'var(--surface)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--radius-lg)',
+          padding: '0.95rem 1rem',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.8rem',
+        }}
+      >
         {isAdmin && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', padding: '0.6rem 0.85rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 'var(--radius)' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
-              🎯 Target Scope:
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+              alignItems: 'center',
+              padding: '0.6rem 0.85rem',
+              background: 'var(--surface-tint)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius)',
+            }}
+          >
+            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+              Target Scope:
             </span>
             <button
               type="button"
-              className="btn-secondary"
+              className={`filter-pill${targetUserSub === '' ? ' filter-pill--active' : ''}`}
               onClick={() => setTargetUserSub('')}
-              style={{
-                padding: '0.25rem 0.65rem',
-                fontSize: '0.78rem',
-                borderRadius: '16px',
-                backgroundColor: targetUserSub === '' ? '#0284c7' : '#fff',
-                color: targetUserSub === '' ? '#fff' : 'var(--text)',
-                borderColor: targetUserSub === '' ? '#0284c7' : 'var(--border)',
-                fontWeight: targetUserSub === '' ? 600 : 400,
-              }}
             >
-              All Users & System
+              All Users &amp; System
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className={`filter-pill${targetUserSub === 'system' ? ' filter-pill--active' : ''}`}
               onClick={() => setTargetUserSub('system')}
-              style={{
-                padding: '0.25rem 0.65rem',
-                fontSize: '0.78rem',
-                borderRadius: '16px',
-                backgroundColor: targetUserSub === 'system' ? '#0284c7' : '#fff',
-                color: targetUserSub === 'system' ? '#fff' : 'var(--text)',
-                borderColor: targetUserSub === 'system' ? '#0284c7' : 'var(--border)',
-                fontWeight: targetUserSub === 'system' ? 600 : 400,
-              }}
             >
-              ⚙️ Platform Only (Unscoped)
+              Platform Only (Unscoped)
             </button>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>User Sub:</span>
               <input
                 type="text"
@@ -362,14 +370,14 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
                 placeholder="Filter by user sub"
                 value={targetUserSub === 'system' ? '' : targetUserSub}
                 onChange={(e) => setTargetUserSub(e.target.value)}
-                style={{ width: '200px', padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
+                style={{ width: '200px', padding: '0.28rem 0.55rem', fontSize: '0.8rem' }}
               />
               {targetUserSub && (
                 <button
                   type="button"
                   className="btn-secondary"
                   onClick={() => setTargetUserSub('')}
-                  style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+                  style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }}
                   title="Reset scope filter"
                 >
                   Clear Scope
@@ -379,107 +387,45 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
           </div>
         )}
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-muted)', marginRight: '0.25rem' }}>Quick Filters:</span>
-          
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setFilterMode('all')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '20px',
-              backgroundColor: filterMode === 'all' ? 'var(--primary)' : 'transparent',
-              color: filterMode === 'all' ? '#fff' : 'var(--text)',
-              borderColor: filterMode === 'all' ? 'var(--primary)' : 'var(--border)',
-            }}
-          >
-            📋 All Logs
-          </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
+          <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', marginRight: '0.2rem' }}>
+            Quick Filters:
+          </span>
 
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setFilterMode('auth_only')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '20px',
-              backgroundColor: filterMode === 'auth_only' ? '#dc2626' : 'transparent',
-              color: filterMode === 'auth_only' ? '#fff' : '#b91c1c',
-              borderColor: filterMode === 'auth_only' ? '#dc2626' : '#fca5a5',
-              fontWeight: 600,
-            }}
-          >
-            🔐 Auth Issues Only
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setFilterMode('connection_only')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '20px',
-              backgroundColor: filterMode === 'connection_only' ? '#d97706' : 'transparent',
-              color: filterMode === 'connection_only' ? '#fff' : '#b45309',
-              borderColor: filterMode === 'connection_only' ? '#d97706' : '#fcd34d',
-            }}
-          >
-            📡 Connection Issues (OK)
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setFilterMode('exclude_conn')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '20px',
-              backgroundColor: filterMode === 'exclude_conn' ? '#4b5563' : 'transparent',
-              color: filterMode === 'exclude_conn' ? '#fff' : 'var(--text)',
-              borderColor: filterMode === 'exclude_conn' ? '#4b5563' : 'var(--border)',
-            }}
-          >
-            ⚡ Exclude Transient
-          </button>
-
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setFilterMode('errors')}
-            style={{
-              padding: '0.3rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '20px',
-              backgroundColor: filterMode === 'errors' ? '#991b1b' : 'transparent',
-              color: filterMode === 'errors' ? '#fff' : '#991b1b',
-              borderColor: filterMode === 'errors' ? '#991b1b' : '#f87171',
-            }}
-          >
-            ⚠️ Errors Only
-          </button>
+          {[
+            ['all', 'All Logs'],
+            ['auth_only', 'Auth Issues'],
+            ['connection_only', 'Connection (Transient)'],
+            ['exclude_conn', 'Exclude Transient'],
+            ['errors', 'Errors Only'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`filter-pill${filterMode === key ? ' filter-pill--active' : ''}`}
+              onClick={() => setFilterMode(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', flex: '1 1 auto' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', alignItems: 'center', flex: '1 1 auto' }}>
             <input
               type="text"
               className="setup-text-input"
-              placeholder="Search log messages or details..."
+              placeholder="Search log messages or details…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              style={{ minWidth: '220px', maxWidth: '340px', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }}
+              style={{ minWidth: '210px', maxWidth: '320px', padding: '0.35rem 0.65rem', fontSize: '0.84rem' }}
             />
 
             <select
               className="setup-text-input"
               value={serviceFilter}
               onChange={(e) => setServiceFilter(e.target.value)}
-              style={{ width: '130px', padding: '0.35rem 0.5rem', fontSize: '0.85rem' }}
+              style={{ width: '135px', padding: '0.35rem 0.5rem', fontSize: '0.84rem' }}
             >
               <option value="all">All Services</option>
               <option value="garmin">Garmin</option>
@@ -493,7 +439,7 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
               value={levelFilter}
               onChange={(e) => setLevelFilter(e.target.value)}
               disabled={filterMode === 'errors'}
-              style={{ width: '120px', padding: '0.35rem 0.5rem', fontSize: '0.85rem' }}
+              style={{ width: '125px', padding: '0.35rem 0.5rem', fontSize: '0.84rem' }}
             >
               <option value="all">All Levels</option>
               <option value="ERROR">ERROR</option>
@@ -503,8 +449,8 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
             </select>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+          <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={autoRefresh}
@@ -518,36 +464,45 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
               className="btn-secondary"
               onClick={fetchLogs}
               disabled={loading}
-              style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
             >
-              {loading ? 'Refreshing...' : '🔄 Refresh'}
+              <RefreshCw size={13} className={loading ? 'icon-spin' : ''} />
+              <span>{loading ? 'Refreshing…' : 'Refresh'}</span>
             </button>
 
             <button
               type="button"
               className="btn-secondary"
               onClick={() => setShowSimulate(!showSimulate)}
-              style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem', borderColor: 'var(--primary)', color: 'var(--primary)' }}
             >
-              🧪 Simulate Event
+              <FlaskConical size={13} />
+              <span>Simulate</span>
             </button>
 
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleClearLogs}
-              style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem', color: '#be2f2f', borderColor: 'rgba(190, 47, 47, 0.4)' }}
-            >
-              Clear Logs
+            <button type="button" className="btn-danger" onClick={handleClearLogs}>
+              <Trash2 size={13} />
+              <span>Clear Logs</span>
             </button>
           </div>
         </div>
 
         {/* Simulation Panel */}
         {showSimulate && (
-          <form onSubmit={handleSimulateSubmit} style={{ marginTop: '0.5rem', padding: '0.85rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 'var(--radius)', display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'flex-end' }}>
+          <form
+            onSubmit={handleSimulateSubmit}
+            style={{
+              marginTop: '0.35rem',
+              padding: '0.85rem',
+              background: 'var(--surface-tint)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+              alignItems: 'flex-end',
+            }}
+          >
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>Issue Category</label>
+              <label style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-muted)' }}>Issue Category</label>
               <select
                 className="setup-text-input"
                 value={simType}
@@ -565,21 +520,21 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
                     setSimMessage('Synchronized 32 glucose records from CareLink')
                   }
                 }}
-                style={{ fontSize: '0.85rem', padding: '0.35rem' }}
+                style={{ fontSize: '0.84rem', padding: '0.35rem 0.5rem' }}
               >
-                <option value="auth">🔐 Authentication Issue (Action Required)</option>
-                <option value="connection">📡 Connection Issue (Transient / OK)</option>
-                <option value="sync">ℹ️ Standard Sync Event</option>
+                <option value="auth">Authentication Issue (Action Required)</option>
+                <option value="connection">Connection Issue (Transient / OK)</option>
+                <option value="sync">Standard Sync Event</option>
               </select>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>Level</label>
+              <label style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-muted)' }}>Level</label>
               <select
                 className="setup-text-input"
                 value={simLevel}
                 onChange={(e) => setSimLevel(e.target.value)}
-                style={{ fontSize: '0.85rem', padding: '0.35rem' }}
+                style={{ fontSize: '0.84rem', padding: '0.35rem 0.5rem' }}
               >
                 <option value="ERROR">ERROR</option>
                 <option value="WARNING">WARNING</option>
@@ -588,13 +543,13 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: '1 1 240px' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>Simulated Message</label>
+              <label style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-muted)' }}>Simulated Message</label>
               <input
                 type="text"
                 className="setup-text-input"
                 value={simMessage}
                 onChange={(e) => setSimMessage(e.target.value)}
-                style={{ fontSize: '0.85rem', padding: '0.35rem 0.5rem' }}
+                style={{ fontSize: '0.84rem', padding: '0.35rem 0.55rem', maxWidth: '100%' }}
                 required
               />
             </div>
@@ -603,7 +558,7 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
               <button type="submit" className="btn-primary" style={{ padding: '0.4rem 0.9rem', fontSize: '0.82rem' }}>
                 Emit Test Log
               </button>
-              <button type="button" className="btn-secondary" onClick={() => setShowSimulate(false)} style={{ padding: '0.4rem 0.75rem', fontSize: '0.82rem' }}>
+              <button type="button" className="btn-secondary" onClick={() => setShowSimulate(false)}>
                 Cancel
               </button>
             </div>
@@ -611,17 +566,13 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
         )}
       </div>
 
-      {error && (
-        <div style={{ padding: '0.75rem 1rem', background: '#fee2e2', color: '#991b1b', borderRadius: 'var(--radius)', fontSize: '0.85rem' }}>
-          {error}
-        </div>
-      )}
+      {error && <div className="error-banner">{error}</div>}
 
       {/* Log Feed */}
-      <div style={{ background: '#fff', border: '1px solid var(--border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
         <div style={{ padding: '0.75rem 1rem', background: 'var(--surface-tint)', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)' }}>
-            Showing {logs.length} of {total} events
+          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text)' }}>
+            Showing <span className="mono-num">{logs.length}</span> of <span className="mono-num">{total}</span> events
           </span>
           {filterMode !== 'all' && (
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
@@ -631,17 +582,17 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
         </div>
 
         {logs.length === 0 ? (
-          <div style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-            <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>📋</div>
-            <p style={{ fontWeight: 500 }}>No log entries match the selected filters.</p>
+          <div style={{ padding: '2.5rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+            <ScrollText size={28} style={{ opacity: 0.45, marginBottom: '0.5rem' }} />
+            <p style={{ fontWeight: 600, color: 'var(--text)' }}>No log entries match the selected filters.</p>
             <p style={{ fontSize: '0.82rem', marginTop: '0.25rem' }}>
               {filterMode === 'auth_only'
-                ? 'No authentication issues recorded. All credentials and sessions are healthy!'
+                ? 'No authentication issues recorded. All credentials and sessions are healthy.'
                 : 'Try resetting the filters or emitting a test event.'}
             </p>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', divideY: '1px solid var(--border-muted)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
             {logs.map((item) => {
               const isExpanded = expandedId === item.id
               const isError = item.level === 'ERROR' || item.level === 'CRITICAL'
@@ -649,8 +600,8 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
               const isAuth = item.is_auth_issue || item.category === 'auth'
               const isConn = item.is_connection_issue
 
-              const levelColor = isError ? '#dc2626' : isWarn ? '#d97706' : '#2563eb'
-              const levelBg = isError ? '#fee2e2' : isWarn ? '#fef3c7' : '#dbeafe'
+              const levelColor = isError ? 'var(--status-danger)' : isWarn ? 'var(--status-warn)' : 'var(--status-info)'
+              const levelBg = isError ? 'var(--status-danger-bg)' : isWarn ? 'var(--status-warn-bg)' : 'var(--status-info-bg)'
 
               return (
                 <div
@@ -658,122 +609,80 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
                   style={{
                     padding: '0.85rem 1rem',
                     borderBottom: '1px solid var(--border-muted)',
-                    background: isAuth ? 'rgba(254, 242, 242, 0.45)' : isConn ? 'rgba(254, 252, 232, 0.3)' : '#fff',
-                    transition: 'background 0.15s ease',
+                    background: isAuth ? 'var(--status-danger-bg)' : isConn ? 'var(--status-warn-bg)' : 'var(--surface)',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem' }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
-                      {/* Level Badge */}
                       <span
+                        className="mono-num"
                         style={{
-                          fontSize: '0.7rem',
+                          fontSize: '0.68rem',
                           fontWeight: 700,
                           color: levelColor,
                           background: levelBg,
-                          padding: '0.15rem 0.45rem',
-                          borderRadius: '4px',
+                          padding: '0.14rem 0.45rem',
+                          borderRadius: '5px',
                           textTransform: 'uppercase',
                         }}
                       >
                         {item.level}
                       </span>
 
-                      {/* Service Tag */}
-                      {item.service && (
-                        <span
-                          style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            color: '#475569',
-                            background: '#f1f5f9',
-                            padding: '0.15rem 0.45rem',
-                            borderRadius: '4px',
-                          }}
-                        >
-                          {item.service}
-                        </span>
-                      )}
+                      {item.service && <span className="badge-pill">{item.service}</span>}
 
-                      {/* Admin User Attribution Badge */}
-                      {isAdmin && (
-                        item.user_sub ? (
-                          <span
-                            title={`Tenant Account: ${item.user_sub}`}
-                            style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              color: '#334155',
-                              background: '#f1f5f9',
-                              border: '1px solid #cbd5e1',
-                              padding: '0.12rem 0.45rem',
-                              borderRadius: '4px',
-                              fontFamily: 'monospace',
-                            }}
-                          >
-                            👤 {item.user_sub}
+                      {isAdmin &&
+                        (item.user_sub ? (
+                          <span className="badge-pill mono-num" title={`Tenant Account: ${item.user_sub}`}>
+                            <User size={11} />
+                            <span>{item.user_sub}</span>
                           </span>
                         ) : (
                           <span
+                            className="badge-pill"
                             title="Unassociated platform / system-level event"
                             style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              color: '#92400e',
-                              background: '#fef3c7',
-                              border: '1px solid #fde68a',
-                              padding: '0.12rem 0.45rem',
-                              borderRadius: '4px',
+                              color: 'var(--status-warn)',
+                              background: 'var(--status-warn-bg)',
+                              borderColor: 'var(--status-warn-border)',
                             }}
                           >
-                            ⚙️ Platform
+                            <Server size={11} />
+                            <span>Platform</span>
                           </span>
-                        )
-                      )}
+                        ))}
 
-                      {/* Classification Badge */}
                       {isAuth && (
                         <span
+                          className="badge-pill"
                           title="Authentication or credential failure"
                           style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            color: '#991b1b',
-                            background: '#fee2e2',
-                            border: '1px solid #fca5a5',
-                            padding: '0.1rem 0.45rem',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.2rem',
+                            color: 'var(--status-danger)',
+                            background: 'var(--status-danger-bg)',
+                            borderColor: 'var(--status-danger-border)',
                           }}
                         >
-                          🔐 Auth Issue
+                          <KeyRound size={11} />
+                          <span>Auth Issue</span>
                         </span>
                       )}
 
                       {isConn && !isAuth && (
                         <span
-                          title="Transient network or gateway timeout (normal/recoverable)"
+                          className="badge-pill"
+                          title="Transient network or gateway timeout"
                           style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            color: '#065f46',
-                            background: '#d1fae5',
-                            border: '1px solid #a7f3d0',
-                            padding: '0.1rem 0.45rem',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.2rem',
+                            color: 'var(--status-ok)',
+                            background: 'var(--status-ok-bg)',
+                            borderColor: 'var(--status-ok-border)',
                           }}
                         >
-                          📡 Connection (OK)
+                          <Radio size={11} />
+                          <span>Connection (OK)</span>
                         </span>
                       )}
 
-                      {/* Timestamp */}
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-faint)', marginLeft: 'auto' }}>
+                      <span className="mono-num" style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginLeft: 'auto' }}>
                         {new Date(item.timestamp).toLocaleString()}
                       </span>
                     </div>
@@ -781,48 +690,47 @@ export default function SystemLogsSection({ apiFetch, isAdmin: initialIsAdmin = 
                     <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
                       <button
                         type="button"
+                        className="btn-secondary"
                         onClick={() => copyLog(item)}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          fontSize: '0.75rem',
-                          color: copiedId === item.id ? 'var(--primary)' : 'var(--text-muted)',
-                          padding: '0.2rem 0.4rem',
-                        }}
+                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.74rem' }}
                         title="Copy log text"
                       >
-                        {copiedId === item.id ? '✓ Copied' : '📋 Copy'}
+                        {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedId === item.id ? 'Copied' : 'Copy'}</span>
                       </button>
 
                       {item.details && (
                         <button
                           type="button"
+                          className="btn-secondary"
                           onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                          style={{
-                            background: 'none',
-                            border: '1px solid var(--border)',
-                            borderRadius: '4px',
-                            cursor: 'pointer',
-                            fontSize: '0.75rem',
-                            color: 'var(--text-muted)',
-                            padding: '0.15rem 0.45rem',
-                          }}
+                          style={{ padding: '0.2rem 0.5rem', fontSize: '0.74rem' }}
                         >
-                          {isExpanded ? 'Hide Trace ▲' : 'View Trace ▼'}
+                          {isExpanded ? 'Hide Trace' : 'View Trace'}
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Log Message */}
-                  <div style={{ marginTop: '0.35rem', fontSize: '0.88rem', color: 'var(--text)', wordBreak: 'break-word', fontFamily: 'system-ui, sans-serif' }}>
+                  <div style={{ marginTop: '0.4rem', fontSize: '0.86rem', color: 'var(--text)', wordBreak: 'break-word' }}>
                     {item.message}
                   </div>
 
-                  {/* Expandable Details / Stack Trace */}
                   {isExpanded && item.details && (
-                    <div style={{ marginTop: '0.65rem', background: '#0f172a', color: '#e2e8f0', padding: '0.75rem', borderRadius: '6px', fontSize: '0.78rem', fontFamily: 'monospace', overflowX: 'auto', maxHeight: '300px' }}>
+                    <div
+                      className="mono-num"
+                      style={{
+                        marginTop: '0.65rem',
+                        background: '#0b0f17',
+                        color: '#e2e8f0',
+                        border: '1px solid var(--border-strong)',
+                        padding: '0.75rem',
+                        borderRadius: 'var(--radius-sm)',
+                        fontSize: '0.76rem',
+                        overflowX: 'auto',
+                        maxHeight: '300px',
+                      }}
+                    >
                       <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
                         {typeof item.details === 'object' ? JSON.stringify(item.details, null, 2) : item.details}
                       </pre>

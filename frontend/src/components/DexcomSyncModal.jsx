@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { X } from 'lucide-react'
 
 export default function DexcomSyncModal({
   apiFetch,
@@ -47,20 +48,28 @@ export default function DexcomSyncModal({
       style={{
         padding: '1rem',
         border: '1px solid var(--border)',
-        borderRadius: 'var(--radius)',
+        borderRadius: 'var(--radius-lg)',
         background: 'var(--surface-tint)',
         marginTop: '0.75rem',
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-        <h4 style={{ margin: 0, fontSize: '0.95rem' }}>Connect Dexcom Share (Direct Cloud CGM Sync)</h4>
+        <h4 style={{ margin: 0, fontSize: '0.94rem', color: 'var(--text)' }}>
+          Connect Dexcom Share (Direct Cloud CGM Sync)
+        </h4>
         {onClose && (
-          <button type="button" className="btn-secondary" onClick={onClose} style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem' }}>
-            ✕
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={onClose}
+            aria-label="Close Dexcom setup"
+            style={{ width: 28, height: 28, padding: 0 }}
+          >
+            <X size={14} />
           </button>
         )}
       </div>
-      <form onSubmit={handleConnect} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+      <form onSubmit={handleConnect} style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
         <div className="field" style={{ margin: 0 }}>
           <label style={{ fontSize: '0.82rem' }}>Dexcom Username / Email / Phone</label>
           <input
@@ -85,11 +94,7 @@ export default function DexcomSyncModal({
         </div>
         <div className="field" style={{ margin: 0 }}>
           <label style={{ fontSize: '0.82rem' }}>Dexcom Share Server Region</label>
-          <select
-            className="setup-text-input"
-            value={region}
-            onChange={(e) => setRegion(e.target.value)}
-          >
+          <select className="setup-text-input" value={region} onChange={(e) => setRegion(e.target.value)}>
             <option value="ous">International / Outside US (shareous1.dexcom.com)</option>
             <option value="us">United States (share2.dexcom.com)</option>
           </select>
@@ -97,13 +102,8 @@ export default function DexcomSyncModal({
         {error && <p className="msg-error" style={{ margin: 0, fontSize: '0.82rem' }}>{error}</p>}
         {statusMsg && <p className="msg-ok" style={{ margin: 0, fontSize: '0.82rem' }}>{statusMsg}</p>}
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button
-            type="submit"
-            className="btn-primary"
-            disabled={submitting}
-            style={{ padding: '0.45rem 1rem', fontSize: '0.85rem' }}
-          >
-            {submitting ? 'Connecting...' : 'Connect Dexcom Share'}
+          <button type="submit" className="btn-primary" disabled={submitting}>
+            {submitting ? 'Connecting…' : 'Connect Dexcom Share'}
           </button>
         </div>
       </form>

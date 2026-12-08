@@ -1,48 +1,110 @@
 import { useState, useEffect, useCallback } from 'react'
-import { GoogleLogin } from '@react-oauth/google'
-import UploadForm from './components/UploadForm'
+import {
+  Activity,
+  ArrowLeft,
+  CalendarClock,
+  Dumbbell,
+  FileSpreadsheet,
+  ListChecks,
+  LogOut,
+  Map,
+  Moon,
+  Plus,
+  RefreshCw,
+  Settings,
+  Sun,
+  TrendingUp,
+  X,
+} from 'lucide-react'
 import WalkList from './components/WalkList'
 import WalkAnalysisView from './components/WalkAnalysisView'
 import DailyAggregateView from './components/DailyAggregateView'
 import UserSettings from './components/UserSettings'
 import RouteCompare from './components/RouteCompare'
-import PersonasSection from './components/PersonasSection'
+import LandingPage from './components/LandingPage'
+import SyncDrawer from './components/SyncDrawer'
+import ImportDrawer from './components/ImportDrawer'
+import { useTheme } from './context/ThemeContext'
+import { useToast } from './context/ToastContext'
 
 const AUTH_TOKEN_KEY = 'walkies.google.idToken'
-const GOOGLE_CLIENT_ID_CONFIGURED = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID)
+const APP_MODE_KEY = 'walkies.appMode'
 
 function parseJwtPayload(token) {
   try {
     const payload = token.split('.')[1]
     const normalized = payload.replace(/-/g, '+').replace(/_/g, '/')
-    const decoded = decodeURIComponent(atob(normalized).split('').map((c) => `%${(`00${c.charCodeAt(0).toString(16)}`).slice(-2)}`).join(''))
+    const decoded = decodeURIComponent(
+      atob(normalized)
+        .split('')
+        .map((c) => `%${`00${c.charCodeAt(0).toString(16)}`.slice(-2)}`)
+        .join(''),
+    )
     return JSON.parse(decoded)
   } catch {
     return null
   }
 }
 
+function getInitialAppMode() {
+  try {
+    const saved = window.localStorage.getItem(APP_MODE_KEY)
+    if (saved === 'exercise' || saved === 'lifestyle') return saved
+  } catch {
+    // ignore storage errors
+  }
+  return 'exercise'
+}
+
 export default function App() {
+  const { isDark, toggleTheme } = useTheme()
+  const toast = useToast()
+
   const [walks, setWalks] = useState([])
   const [error, setError] = useState(null)
   const [idToken, setIdToken] = useState(() => window.localStorage.getItem(AUTH_TOKEN_KEY) || null)
-  const [userProfile, setUserProfile] = useState(() => parseJwtPayload(window.localStorage.getItem(AUTH_TOKEN_KEY) || ''))
+  const [userProfile, setUserProfile] = useState(() =>
+    parseJwtPayload(window.localStorage.getItem(AUTH_TOKEN_KEY) || ''),
+  )
+  const [userSettings, setUserSettings] = useState(null)
+
+  // Dual-Mode Navigation State
+  const [appMode, setAppMode] = useState(getInitialAppMode) // 'exercise' | 'lifestyle'
+  const [exerciseTab, setExerciseTab] = useState('activities') // 'activities' | 'routes'
+  const [lifestyleTab, setLifestyleTab] = useState('daily') // 'daily' | 'trends'
   const [selectedWalkId, setSelectedWalkId] = useState(null)
+  const [returnToMode, setReturnToMode] = useState(null) // 'lifestyle' | null
+
+  // Overlays / Drawers
   const [showSettings, setShowSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState('clinical')
-  const [showRouteCompare, setShowRouteCompare] = useState(false)
-  const [userSettings, setUserSettings] = useState(null)
-  const [homeTab, setHomeTab] = useState('walks')
+  const [showSyncDrawer, setShowSyncDrawer] = useState(false)
+  const [importDrawerMode, setImportDrawerMode] = useState(null) // null | 'exercise' | 'lifestyle'
+
+  // Sync State
   const [syncingGarmin, setSyncingGarmin] = useState(false)
   const [syncingCarelink, setSyncingCarelink] = useState(false)
   const [syncingDexcom, setSyncingDexcom] = useState(false)
   const [syncStartDate, setSyncStartDate] = useState('')
   const [syncEndDate, setSyncEndDate] = useState('')
+  const [lifestyleRefreshNonce, setLifestyleRefreshNonce] = useState(0)
+
+  // Public Share State
   const [sharedDailyPayload, setSharedDailyPayload] = useState(null)
   const [shareToken, setShareToken] = useState(() => {
     const params = new URLSearchParams(window.location.search)
     return params.get('share') || null
   })
+
+  // Sync mode attribute onto documentElement & localStorage
+  useEffect(() => {
+    document.documentElement.dataset.mode = appMode
+    try {
+      window.localStorage.setItem(APP_MODE_KEY, appMode)
+    } catch {
+      // ignore storage errors
+    }
+  }, [appMode])
 
   useEffect(() => {
     if (!shareToken) {
@@ -61,95 +123,17 @@ export default function App() {
       .catch(() => setSharedDailyPayload(null))
   }, [shareToken])
 
-  const apiFetch = useCallback((url, options = {}) => {
-    if (!idToken) throw new Error('Not authenticated')
-    const headers = {
-      ...(options.headers || {}),
-      Authorization: `Bearer ${idToken}`,
-    }
-    return fetch(url, { ...options, headers })
-  }, [idToken])
-
-  const buildSyncRangeBody = () => {
-    const body = {}
-    if (syncStartDate) body.start_date = syncStartDate
-    if (syncEndDate) body.end_date = syncEndDate
-    return body
-  }
-
-  const handleGarminSync = async () => {
-    setSyncingGarmin(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/garmin/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSyncRangeBody()),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Sync failed')
-
-      const count = payload.imported?.length ?? 0
-      const epochsCount = payload.epochs_upserted ?? 0
-      if (count > 0 || epochsCount > 0) {
-        alert(`Garmin sync complete: ${count} new activity/activities and ${epochsCount} 15-min epochs synced!`)
-        fetchWalks()
-      } else {
-        alert('All Garmin activities and epochs are already up-to-date.')
+  const apiFetch = useCallback(
+    (url, options = {}) => {
+      if (!idToken) throw new Error('Not authenticated')
+      const headers = {
+        ...(options.headers || {}),
+        Authorization: `Bearer ${idToken}`,
       }
-    } catch (err) {
-      setError(err.message || 'Sync failed')
-    } finally {
-      setSyncingGarmin(false)
-    }
-  }
-
-  const handleCarelinkSync = async () => {
-    setSyncingCarelink(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/carelink/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSyncRangeBody()),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Sync failed')
-
-      const count = payload.synced_walks?.length ?? 0
-      const eventsCount = payload.events_upserted ?? 0
-      if (count > 0 || eventsCount > 0) {
-        alert(`CareLink sync complete: ${eventsCount} telemetry events and ${count} activity/activities updated!`)
-        fetchWalks()
-      } else {
-        alert('All activities and daily views are already up-to-date with CareLink data.')
-      }
-    } catch (err) {
-      setError(err.message || 'Sync failed')
-    } finally {
-      setSyncingCarelink(false)
-    }
-  }
-
-  const handleDexcomSync = async () => {
-    setSyncingDexcom(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/dexcom/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSyncRangeBody()),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Dexcom sync failed')
-      alert(`Dexcom sync complete: ${payload.events_upserted ?? 0} CGM readings synced!`)
-      fetchWalks()
-    } catch (err) {
-      setError(err.message || 'Dexcom sync failed')
-    } finally {
-      setSyncingDexcom(false)
-    }
-  }
+      return fetch(url, { ...options, headers })
+    },
+    [idToken],
+  )
 
   const fetchSettings = useCallback(() => {
     if (!idToken) {
@@ -158,9 +142,7 @@ export default function App() {
     }
     apiFetch('/api/user/settings')
       .then(async (r) => {
-        if (!r.ok) {
-          throw new Error('Could not load user settings')
-        }
+        if (!r.ok) throw new Error('Could not load user settings')
         return r.json()
       })
       .then(setUserSettings)
@@ -180,13 +162,10 @@ export default function App() {
           setWalks([])
           setSelectedWalkId(null)
           setShowSettings(false)
-          setShowRouteCompare(false)
           setUserSettings(null)
           throw new Error('Session expired. Please sign in again.')
         }
-        if (!r.ok) {
-          throw new Error('Could not connect to backend')
-        }
+        if (!r.ok) throw new Error('Could not connect to backend')
         return r.json()
       })
       .then(setWalks)
@@ -206,12 +185,109 @@ export default function App() {
     window.localStorage.setItem(AUTH_TOKEN_KEY, idToken)
   }, [idToken])
 
+  const buildSyncRangeBody = () => {
+    const body = {}
+    if (syncStartDate) body.start_date = syncStartDate
+    if (syncEndDate) body.end_date = syncEndDate
+    return body
+  }
+
+  const handleGarminSync = async () => {
+    setSyncingGarmin(true)
+    setError(null)
+    try {
+      const res = await apiFetch('/api/garmin/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildSyncRangeBody()),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.detail || 'Garmin sync failed')
+      const count = payload.imported?.length ?? 0
+      const epochsCount = payload.epochs_upserted ?? 0
+      if (count > 0 || epochsCount > 0) {
+        toast.success(
+          'Garmin sync complete',
+          `${count} new activity/activities and ${epochsCount} 15-min epochs synced.`,
+        )
+        fetchWalks()
+        setLifestyleRefreshNonce((n) => n + 1)
+      } else {
+        toast.info('Garmin is up to date', 'No new activities or epochs found in this window.')
+      }
+    } catch (err) {
+      toast.error('Garmin sync failed', err.message || 'Check connection in Settings.')
+    } finally {
+      setSyncingGarmin(false)
+    }
+  }
+
+  const handleCarelinkSync = async () => {
+    setSyncingCarelink(true)
+    setError(null)
+    try {
+      const res = await apiFetch('/api/carelink/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildSyncRangeBody()),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.detail || 'CareLink sync failed')
+      const count = payload.synced_walks?.length ?? 0
+      const eventsCount = payload.events_upserted ?? 0
+      if (count > 0 || eventsCount > 0) {
+        toast.success(
+          'CareLink sync complete',
+          `${eventsCount} telemetry events synced and ${count} activity/activities updated.`,
+        )
+        fetchWalks()
+        setLifestyleRefreshNonce((n) => n + 1)
+      } else {
+        toast.info('CareLink is up to date', 'All activities and daily timelines already match.')
+      }
+    } catch (err) {
+      toast.error('CareLink sync failed', err.message || 'Check CareLink token in Settings.')
+    } finally {
+      setSyncingCarelink(false)
+    }
+  }
+
+  const handleDexcomSync = async () => {
+    setSyncingDexcom(true)
+    setError(null)
+    try {
+      const res = await apiFetch('/api/dexcom/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildSyncRangeBody()),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(payload.detail || 'Dexcom sync failed')
+      toast.success('Dexcom sync complete', `${payload.events_upserted ?? 0} CGM readings synced.`)
+      fetchWalks()
+      setLifestyleRefreshNonce((n) => n + 1)
+    } catch (err) {
+      toast.error('Dexcom sync failed', err.message || 'Check Dexcom Share credentials in Settings.')
+    } finally {
+      setSyncingDexcom(false)
+    }
+  }
+
+  const handleSyncAll = async () => {
+    const tasks = []
+    if (userSettings?.garmin_email) tasks.push(handleGarminSync())
+    if (userSettings?.carelink_email) tasks.push(handleCarelinkSync())
+    if (userSettings?.dexcom_username) tasks.push(handleDexcomSync())
+    await Promise.allSettled(tasks)
+  }
+
   const handleLoginSuccess = (credentialResponse) => {
     const token = credentialResponse?.credential
     if (!token) return
     setIdToken(token)
     setUserProfile(parseJwtPayload(token))
     setError(null)
+    toast.success('Signed in to Walkies')
   }
 
   const handleLogout = () => {
@@ -219,8 +295,10 @@ export default function App() {
     setUserProfile(null)
     setWalks([])
     setSelectedWalkId(null)
+    setReturnToMode(null)
     setShowSettings(false)
-    setShowRouteCompare(false)
+    setShowSyncDrawer(false)
+    setImportDrawerMode(null)
     setUserSettings(null)
   }
 
@@ -236,90 +314,309 @@ export default function App() {
     }
     fetchSettings()
     setShowSettings(false)
+    toast.success('Settings saved')
   }
 
   const handleDeleteAccount = async () => {
-    const res = await apiFetch('/api/user/account', {
-      method: 'DELETE',
-    })
+    const res = await apiFetch('/api/user/account', { method: 'DELETE' })
     if (!res.ok) {
       const payload = await res.json().catch(() => ({}))
       throw new Error(payload.detail || 'Failed to delete account')
     }
+    toast.info('Account deleted')
     handleLogout()
+  }
+
+  const handleSwitchMode = (nextMode) => {
+    setAppMode(nextMode)
+    setShowSettings(false)
+    setSelectedWalkId(null)
+    setReturnToMode(null)
+  }
+
+  const handleOpenWalk = (walkId, options = {}) => {
+    if (options.fromLifestyle) {
+      setReturnToMode('lifestyle')
+      setAppMode('exercise')
+    } else {
+      setReturnToMode(null)
+    }
+    setExerciseTab('activities')
+    setShowSettings(false)
+    setSelectedWalkId(walkId)
+  }
+
+  const handleBackFromWalk = () => {
+    const prevMode = returnToMode
+    setSelectedWalkId(null)
+    setReturnToMode(null)
+    if (prevMode === 'lifestyle') {
+      setAppMode('lifestyle')
+    }
+  }
+
+  const clearShareToken = () => {
+    setShareToken(null)
+    const url = new URL(window.location)
+    url.searchParams.delete('share')
+    window.history.replaceState({}, '', url.pathname + url.search)
+  }
+
+  const openSettingsTab = (tab = 'clinical') => {
+    setSettingsTab(tab)
+    setShowSettings(true)
   }
 
   const isSettingsLoading = idToken && !userSettings
   const isRegistrationRequired = idToken && userSettings && userSettings.updated_at === null
+  const isAuthenticatedDashboard = Boolean(idToken && !shareToken && !isSettingsLoading && !isRegistrationRequired)
+  const anySyncing = syncingGarmin || syncingCarelink || syncingDexcom
+  const hasConnectedProviders = Boolean(
+    userSettings?.garmin_email || userSettings?.carelink_email || userSettings?.dexcom_username,
+  )
 
-  const isHome = idToken && !selectedWalkId && !showSettings && !showRouteCompare && !isRegistrationRequired && !shareToken
-  const currentWalk = walks.find(w => w.id === selectedWalkId)
+  const userDisplayName = userProfile?.name || userProfile?.email || 'Account'
+  const userInitial = String(userDisplayName).trim().charAt(0).toUpperCase() || 'W'
 
-  const headerLeft = (() => {
-    if (shareToken) return {
-      back: () => {
-        setShareToken(null)
-        const url = new URL(window.location)
-        url.searchParams.delete('share')
-        window.history.replaceState({}, '', url.pathname + url.search)
-      },
-      label: 'Shared Activity',
-    }
-    if (selectedWalkId) return {
-      back: () => setSelectedWalkId(null),
-      label: currentWalk?.name || currentWalk?.date || '',
-    }
-    if (showRouteCompare) return { back: () => setShowRouteCompare(false), label: 'Routes' }
-    if (showSettings) return { back: () => { setShowSettings(false); fetchSettings() }, label: 'Settings' }
-    return null
-  })()
+  const shareBadgeLabel = sharedDailyPayload
+    ? sharedDailyPayload.share_type === 'range'
+      ? 'Shared Multi-Day Trends'
+      : 'Shared Daily Timeline'
+    : 'Shared Activity'
 
   return (
     <div className="app">
+      {/* Sticky Modern App Header */}
       <header className="app-header">
-        {headerLeft ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
-            <button className="btn-header-action" onClick={headerLeft.back}>
-              {shareToken ? '← Home' : '← Activities'}
-            </button>
-            {headerLeft.label && (
-              <span style={{ color: 'white', fontWeight: 600, fontSize: '1rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {headerLeft.label}
+        <div className="app-header-inner">
+          {/* Left: Walkies Brand Wordmark */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
+            <button
+              type="button"
+              className="brand-btn"
+              onClick={() => {
+                if (shareToken) {
+                  clearShareToken()
+                } else {
+                  setSelectedWalkId(null)
+                  setReturnToMode(null)
+                  setShowSettings(false)
+                }
+              }}
+              aria-label="Walkies home"
+            >
+              <span className="brand-mark">
+                <Activity size={17} />
               </span>
+              <span className="brand-name">Walkies</span>
+            </button>
+
+            {shareToken && (
+              <>
+                <span className="brand-mode-tag">{shareBadgeLabel}</span>
+                <button type="button" className="btn-header-pill" onClick={clearShareToken}>
+                  <ArrowLeft size={14} />
+                  <span className="hide-sm">Home</span>
+                </button>
+              </>
             )}
           </div>
-        ) : (
-          <h1>Trek GM</h1>
-        )}
-        {isHome && (
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button className="btn-header-action" onClick={() => setShowRouteCompare(true)}>
-              Routes
-            </button>
+
+          {/* Center: Top-Level Mode Switcher Pill (Authenticated Workspace Only) */}
+          {isAuthenticatedDashboard && (
+            <div className="mode-switcher" role="tablist" aria-label="Workspace Mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={appMode === 'exercise' && !showSettings}
+                className={`mode-switcher-btn mode-switcher-btn--exercise${appMode === 'exercise' && !showSettings ? ' mode-switcher-btn--active' : ''}`}
+                onClick={() => handleSwitchMode('exercise')}
+              >
+                <Dumbbell size={15} />
+                <span>Exercise</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={appMode === 'lifestyle' && !showSettings}
+                className={`mode-switcher-btn mode-switcher-btn--lifestyle${appMode === 'lifestyle' && !showSettings ? ' mode-switcher-btn--active' : ''}`}
+                onClick={() => handleSwitchMode('lifestyle')}
+              >
+                <CalendarClock size={15} />
+                <span>Lifestyle</span>
+              </button>
+            </div>
+          )}
+
+          {/* Right: Compact Utility Cluster */}
+          <div className="header-utils">
+            {isAuthenticatedDashboard && (
+              <button
+                type="button"
+                className={`btn-header-pill${showSyncDrawer ? ' btn-header-pill--active' : ''}`}
+                onClick={() => setShowSyncDrawer(true)}
+                aria-label="Open provider sync"
+              >
+                <RefreshCw size={14} className={anySyncing ? 'icon-spin' : ''} />
+                <span className="hide-sm">{anySyncing ? 'Syncing' : 'Sync'}</span>
+                <span className={`sync-dot${hasConnectedProviders ? '' : ' sync-dot--idle'}`} />
+              </button>
+            )}
+
             <button
-              className="btn-header-action"
-              onClick={() => {
-                setSettingsTab('clinical')
-                setShowSettings(true)
-              }}
+              type="button"
+              className="btn-icon"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
             >
-              ⚙ Settings
+              {isDark ? <Sun size={16} /> : <Moon size={16} />}
             </button>
-            <button className="btn-header-action" onClick={handleLogout}>
-              Sign out
-            </button>
+
+            {isAuthenticatedDashboard && (
+              <>
+                <button
+                  type="button"
+                  className={`btn-icon${showSettings ? ' btn-header-pill--active' : ''}`}
+                  onClick={() => {
+                    if (showSettings) {
+                      setShowSettings(false)
+                      fetchSettings()
+                    } else {
+                      openSettingsTab('clinical')
+                    }
+                  }}
+                  aria-label="Settings"
+                  title="Settings"
+                >
+                  <Settings size={16} />
+                </button>
+
+                <div className="user-chip" title={userDisplayName}>
+                  <span className="user-avatar">{userInitial}</span>
+                  <span className="user-chip-name">{userDisplayName}</span>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn-icon"
+                  onClick={handleLogout}
+                  aria-label="Sign out"
+                  title="Sign out"
+                >
+                  <LogOut size={15} />
+                </button>
+              </>
+            )}
+
+            {isRegistrationRequired && (
+              <button type="button" className="btn-header-pill" onClick={handleLogout}>
+                <LogOut size={14} />
+                <span>Sign out</span>
+              </button>
+            )}
           </div>
-        )}
-        {isRegistrationRequired && (
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button className="btn-header-action" onClick={handleLogout}>
-              Sign out
-            </button>
+        </div>
+
+        {/* Mode-Scoped Sub-Navigation Bar */}
+        {isAuthenticatedDashboard && !showSettings && (
+          <div className="mode-subnav">
+            <div className="mode-subnav-inner">
+              {appMode === 'exercise' ? (
+                <>
+                  <div className="mode-subnav-tabs" role="navigation" aria-label="Exercise Navigation">
+                    <button
+                      type="button"
+                      className={`mode-subnav-tab${exerciseTab === 'activities' ? ' mode-subnav-tab--active' : ''}`}
+                      onClick={() => {
+                        setExerciseTab('activities')
+                        setSelectedWalkId(null)
+                        setReturnToMode(null)
+                      }}
+                    >
+                      <ListChecks size={15} />
+                      <span>Activities</span>
+                      {walks.length > 0 && (
+                        <span className="mono-num" style={{ fontSize: '0.73rem', opacity: 0.78 }}>
+                          {walks.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-subnav-tab${exerciseTab === 'routes' ? ' mode-subnav-tab--active' : ''}`}
+                      onClick={() => {
+                        setExerciseTab('routes')
+                        setSelectedWalkId(null)
+                        setReturnToMode(null)
+                      }}
+                    >
+                      <Map size={15} />
+                      <span>Routes</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="mode-subnav-cta"
+                    onClick={() => setImportDrawerMode('exercise')}
+                  >
+                    <Plus size={15} />
+                    <span>Add Activity</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="mode-subnav-tabs" role="navigation" aria-label="Lifestyle Navigation">
+                    <button
+                      type="button"
+                      className={`mode-subnav-tab${lifestyleTab === 'daily' ? ' mode-subnav-tab--active' : ''}`}
+                      onClick={() => setLifestyleTab('daily')}
+                    >
+                      <CalendarClock size={15} />
+                      <span>Daily Timeline</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-subnav-tab${lifestyleTab === 'trends' ? ' mode-subnav-tab--active' : ''}`}
+                      onClick={() => setLifestyleTab('trends')}
+                    >
+                      <TrendingUp size={15} />
+                      <span>Multi-Day Trends</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="mode-subnav-cta"
+                    onClick={() => setImportDrawerMode('lifestyle')}
+                  >
+                    <FileSpreadsheet size={15} />
+                    <span>Import CGM CSV</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
       </header>
+
+      {/* Main Content */}
       <main className="app-main">
-        {error && <div className="error-banner">{error}</div>}
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label="Dismiss error"
+              onClick={() => setError(null)}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
         {shareToken ? (
           sharedDailyPayload ? (
             <DailyAggregateView
@@ -329,86 +626,16 @@ export default function App() {
               apiFetch={null}
             />
           ) : (
-            <WalkAnalysisView
-              shareToken={shareToken}
-              insulinProfile={null}
-              apiFetch={null}
-            />
+            <WalkAnalysisView shareToken={shareToken} insulinProfile={null} apiFetch={null} />
           )
         ) : !idToken ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-          <section className="card" style={{ textAlign: 'center', padding: '2.5rem 2rem', background: 'linear-gradient(180deg, var(--surface) 0%, var(--surface-tint) 100%)', maxWidth: '640px', margin: '0 auto', width: '100%' }}>
-              <h2 style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--primary)', textTransform: 'none', letterSpacing: 'normal', marginBottom: '0.75rem' }}>
-                Trek GM
-              </h2>
-              <p className="analysis-subtitle" style={{ fontSize: '1.05rem', color: 'var(--text-muted)', marginBottom: '2rem', maxWidth: '480px', margin: '0 auto 2rem' }}>
-                Analyze your multi-sport activities (walks, runs, rides, strength, HIIT & indoor sessions), track personalized %HRR effort, and correlate diabetes therapy data in one integrated dashboard.
-              </p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', borderTop: '1px solid var(--border)', paddingTop: '2rem', marginTop: '1rem' }}>
-                {/* Access Account Section */}
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
-                  <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text)' }}>Access Your Account</h3>
-                  <p className="hint" style={{ textAlign: 'center', maxWidth: '300px', marginBottom: '0.5rem' }}>
-                    Sign in to securely upload activity files (.fit, .csv, .gpx) and view your multi-sport glycemic history.
-                  </p>
-                  {GOOGLE_CLIENT_ID_CONFIGURED ? (
-                    <div style={{ display: 'flex', justifyContent: 'center' }}>
-                      <GoogleLogin onSuccess={handleLoginSuccess} onError={() => setError('Google login failed')} />
-                    </div>
-                  ) : (
-                    <p className="msg-error" style={{ margin: '0 auto', maxWidth: 420 }}>
-                      Missing VITE_GOOGLE_CLIENT_ID. Configure frontend env before enabling login.
-                    </p>
-                  )}
-                </div>
-
-                <div style={{ borderTop: '1px solid var(--border-muted)', margin: '0.5rem 0' }}></div>
-
-                {/* Public Share Section */}
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
-                  <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text)' }}>View Shared Route</h3>
-                  <p className="hint" style={{ textAlign: 'center', maxWidth: '320px', marginBottom: '0.5rem' }}>
-                    Have a route share code? Enter it below to inspect the interactive analysis.
-                  </p>
-                  <form 
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      const val = e.currentTarget.elements.shareCode.value.trim()
-                      if (val) {
-                        setShareToken(val)
-                      }
-                    }}
-                    style={{ display: 'flex', gap: '0.5rem', width: '100%', maxWidth: '360px' }}
-                  >
-                    <input
-                      name="shareCode"
-                      type="text"
-                      placeholder="Enter share code or token"
-                      required
-                      style={{
-                        flex: 1,
-                        padding: '0.55rem 0.75rem',
-                        border: '1px solid var(--border)',
-                        borderRadius: 'var(--radius)',
-                        fontSize: '0.9rem',
-                        background: 'var(--surface)',
-                        color: 'var(--text)',
-                      }}
-                    />
-                    <button className="btn-primary" type="submit" style={{ alignSelf: 'stretch', padding: '0.55rem 1.2rem' }}>
-                      View Activity
-                    </button>
-                  </form>
-                </div>
-              </div>
-            </section>
-            <PersonasSection />
-          </div>
+          <LandingPage
+            onLoginSuccess={handleLoginSuccess}
+            onLoginError={() => setError('Google login failed')}
+            onOpenShare={(code) => setShareToken(code)}
+          />
         ) : isSettingsLoading ? (
-          <div style={{ textAlign: 'center', margin: '3rem auto', color: 'var(--text-muted)' }}>
-            Loading user profile...
-          </div>
+          <div className="empty">Loading your Walkies profile…</div>
         ) : isRegistrationRequired ? (
           <UserSettings
             userSettings={userSettings}
@@ -422,141 +649,84 @@ export default function App() {
             onSave={handleSaveSettings}
             isRegistration={false}
             initialTab={settingsTab}
-            onBack={() => setShowSettings(false)}
+            onBack={() => {
+              setShowSettings(false)
+              fetchSettings()
+            }}
             onDeleteAccount={handleDeleteAccount}
             apiFetch={apiFetch}
           />
-        ) : showRouteCompare ? (
-          <RouteCompare
-            apiFetch={apiFetch}
-            onSelectWalk={walkId => { setShowRouteCompare(false); setSelectedWalkId(walkId) }}
-          />
-        ) : selectedWalkId ? (
-          <WalkAnalysisView
-            walkId={selectedWalkId}
-            insulinProfile={userSettings?.insulin_profile}
-            userSettings={userSettings}
-            apiFetch={apiFetch}
-            onRenamed={fetchWalks}
-          />
+        ) : appMode === 'exercise' ? (
+          selectedWalkId ? (
+            <WalkAnalysisView
+              walkId={selectedWalkId}
+              insulinProfile={userSettings?.insulin_profile}
+              userSettings={userSettings}
+              apiFetch={apiFetch}
+              onRenamed={fetchWalks}
+              onBack={handleBackFromWalk}
+              backLabel={returnToMode === 'lifestyle' ? 'Back to Lifestyle Daily' : 'Back to Activities'}
+            />
+          ) : exerciseTab === 'routes' ? (
+            <RouteCompare apiFetch={apiFetch} onSelectWalk={(id) => handleOpenWalk(id)} />
+          ) : (
+            <WalkList
+              walks={walks}
+              onDeleted={fetchWalks}
+              onView={(id) => handleOpenWalk(id)}
+              apiFetch={apiFetch}
+              glucoseUnit={userSettings?.glucose_unit || 'mmol/L'}
+              onAddActivity={() => setImportDrawerMode('exercise')}
+            />
+          )
         ) : (
-          <>
-            <section className="card" style={{ padding: '0.75rem 1rem' }}>
-              <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                Signed in as <strong>{userProfile?.name || userProfile?.email || 'Google user'}</strong>
-              </p>
-            </section>
-            <div className="home-tabs">
-              <button
-                className={`home-tab${homeTab === 'walks' ? ' home-tab--active' : ''}`}
-                onClick={() => setHomeTab('walks')}
-              >
-                Activities
-              </button>
-              <button
-                className={`home-tab${homeTab === 'daily' ? ' home-tab--active' : ''}`}
-                onClick={() => setHomeTab('daily')}
-              >
-                Daily & Trends
-              </button>
-              <button
-                className={`home-tab${homeTab === 'new-walk' ? ' home-tab--active' : ''}`}
-                onClick={() => setHomeTab('new-walk')}
-              >
-                Add Activity / Import
-              </button>
-            </div>
-            {(homeTab === 'walks' || homeTab === 'daily') && (userSettings?.garmin_email || userSettings?.carelink_email || userSettings?.dexcom_username) && (
-              <section className="card" style={{ padding: '0.75rem 1rem', marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', fontSize: '0.83rem', color: 'var(--text-muted)' }}>
-                    <span>Sync Window (default 7d, max 30d):</span>
-                    <input
-                      type="date"
-                      value={syncStartDate}
-                      onChange={(e) => setSyncStartDate(e.target.value)}
-                      style={{ padding: '0.25rem 0.45rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', fontSize: '0.8rem' }}
-                    />
-                    <span>to</span>
-                    <input
-                      type="date"
-                      value={syncEndDate}
-                      onChange={(e) => setSyncEndDate(e.target.value)}
-                      style={{ padding: '0.25rem 0.45rem', borderRadius: 'var(--radius)', border: '1px solid var(--border)', fontSize: '0.8rem' }}
-                    />
-                    {(syncStartDate || syncEndDate) && (
-                      <button
-                        className="btn-secondary"
-                        onClick={() => { setSyncStartDate(''); setSyncEndDate('') }}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.78rem' }}
-                      >
-                        Reset (7d)
-                      </button>
-                    )}
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    {userSettings?.garmin_email && (
-                      <button
-                        className="btn-primary"
-                        onClick={handleGarminSync}
-                        disabled={syncingGarmin}
-                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}
-                      >
-                        {syncingGarmin ? 'Syncing Garmin...' : '🔄 Sync Garmin (Activities + 15m Epochs)'}
-                      </button>
-                    )}
-                    {userSettings?.carelink_email && (
-                      <button
-                        className="btn-primary"
-                        onClick={handleCarelinkSync}
-                        disabled={syncingCarelink}
-                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}
-                      >
-                        {syncingCarelink ? 'Syncing CareLink...' : '🔄 Sync CareLink'}
-                      </button>
-                    )}
-                    {userSettings?.dexcom_username && (
-                      <button
-                        className="btn-primary"
-                        onClick={handleDexcomSync}
-                        disabled={syncingDexcom}
-                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}
-                      >
-                        {syncingDexcom ? 'Syncing Dexcom...' : '🔄 Sync Dexcom CGM'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </section>
-            )}
-            {homeTab === 'walks' ? (
-              <WalkList
-                walks={walks}
-                onDeleted={fetchWalks}
-                onView={setSelectedWalkId}
-                apiFetch={apiFetch}
-                glucoseUnit={userSettings?.glucose_unit || 'mmol/L'}
-              />
-            ) : homeTab === 'daily' ? (
-              <DailyAggregateView
-                apiFetch={apiFetch}
-                userSettings={userSettings}
-                onSelectWalk={setSelectedWalkId}
-                onOpenSettings={(tab) => {
-                  setSettingsTab(tab || 'clinical')
-                  setShowSettings(true)
-                }}
-              />
-            ) : (
-              <UploadForm
-                onUploaded={() => { fetchWalks(); setHomeTab('walks') }}
-                apiFetch={apiFetch}
-                garminEmail={userSettings?.garmin_email}
-              />
-            )}
-          </>
+          <DailyAggregateView
+            key={`lifestyle-${lifestyleRefreshNonce}`}
+            apiFetch={apiFetch}
+            userSettings={userSettings}
+            activeTab={lifestyleTab}
+            onTabChange={setLifestyleTab}
+            onSelectWalk={(id) => handleOpenWalk(id, { fromLifestyle: true })}
+            onOpenSettings={(tab) => openSettingsTab(tab || 'clinical')}
+          />
         )}
       </main>
+
+      {/* Slide-Over Drawers */}
+      <SyncDrawer
+        open={showSyncDrawer}
+        onClose={() => setShowSyncDrawer(false)}
+        userSettings={userSettings}
+        syncStartDate={syncStartDate}
+        syncEndDate={syncEndDate}
+        onStartDateChange={setSyncStartDate}
+        onEndDateChange={setSyncEndDate}
+        onResetDates={() => {
+          setSyncStartDate('')
+          setSyncEndDate('')
+        }}
+        syncingGarmin={syncingGarmin}
+        syncingCarelink={syncingCarelink}
+        syncingDexcom={syncingDexcom}
+        onSyncGarmin={handleGarminSync}
+        onSyncCarelink={handleCarelinkSync}
+        onSyncDexcom={handleDexcomSync}
+        onSyncAll={handleSyncAll}
+        onOpenSettings={openSettingsTab}
+      />
+
+      <ImportDrawer
+        open={Boolean(importDrawerMode)}
+        mode={importDrawerMode || 'exercise'}
+        onClose={() => setImportDrawerMode(null)}
+        apiFetch={apiFetch}
+        garminEmail={userSettings?.garmin_email}
+        onUploaded={() => {
+          fetchWalks()
+          setLifestyleRefreshNonce((n) => n + 1)
+        }}
+        onOpenSettings={openSettingsTab}
+      />
     </div>
   )
 }

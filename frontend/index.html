@@ -1,10 +1,33 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light" data-mode="exercise">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/favicon.png" />
-    <title>Walkies</title>
+    <title>Walkies — Exercise &amp; Glycemic Intelligence</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var savedTheme = window.localStorage.getItem('walkies.theme');
+          var theme = savedTheme === 'dark' || savedTheme === 'light'
+            ? savedTheme
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          document.documentElement.dataset.theme = theme;
+          var savedMode = window.localStorage.getItem('walkies.appMode');
+          if (savedMode === 'exercise' || savedMode === 'lifestyle') {
+            document.documentElement.dataset.mode = savedMode;
+          }
+        } catch (e) {
+          // Ignore storage errors in restricted contexts
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
