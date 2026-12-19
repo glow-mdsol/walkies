@@ -619,3 +619,175 @@ def test_garmin_sync_backfills_cgm_for_existing_walk(monkeypatch, tmp_path):
     assert "7.1" in csv_content
 
 
+
+
+def test_garmin_session_expiration_returns_401_across_endpoints_and_pauses_auto_fetch(monkeypatch, tmp_path):
+    """Auth errors during Garmin activities list, import, sync, or epoch fetch must return 401,
+    mark the session expired in settings, and suppress daily auto-fetch retries until reconnected.
+    """
+    import types
+    from datetime import timedelta
+
+    client = TestClient(app)
+    user_sub = "garmin-expired-user"
+    app.dependency_overrides[_require_user] = lambda: {
+        "sub": user_sub,
+        "email": "expired@local",
+        "name": "Expired Garmin User",
+    }
+    main.DATA_DIR = tmp_path
+    upsert_user_settings(user_sub, {"garmin_email": "expired@garmin.com", "auto_fetch_garmin": True})
+
+    class GarminConnectAuthenticationError(Exception):
+        pass
+
+    class MockGarminUpstreamAuthFail:
+        class ActivityDownloadFormat:
+            FIT = "FIT"
+            ORIGINAL = "ORIGINAL"
+
+        def __init__(self, email, password=None, *args, **kwargs):
+            self.email = email
+
+        def login(self, *args, **kwargs):
+            # Simulates local garth tokenstore loading stale JSON without hitting Garmin yet
+            pass
+
+        def get_activities(self, start, count):
+            raise GarminConnectAuthenticationError("401 Unauthorized: OAuth token expired")
+
+        def download_activity(self, activity_id, dl_fmt):
+            raise GarminConnectAuthenticationError("401 Unauthorized: OAuth token expired")
+
+        def get_steps_data(self, date_str):
+            raise GarminConnectAuthenticationError("401 Unauthorized: OAuth token expired")
+
+    garmin_module = types.ModuleType("garminconnect")
+    garmin_module.Garmin = MockGarminUpstreamAuthFail
+    sys.modules["garminconnect"] = garmin_module
+
+    # 1. GET /api/garmin/activities must return 401 (not 502)
+    res_list = client.get("/api/garmin/activities")
+    assert res_list.status_code == 401
+    assert "reconnect" in res_list.json()["detail"].lower()
+
+    # 2. Settings must now report persistent expired session status
+    res_settings = client.get("/api/user/settings")
+    assert res_settings.status_code == 200
+    assert res_settings.json()["garmin_session_status"] == "expired"
+    assert res_settings.json()["garmin_session_expired"] is True
+
+    # 3. Daily analysis must report session_expired=True and empty missing_dates (stops auto-fetch spam)
+    recent_date = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()
+    res_daily = client.get(f"/api/daily/{recent_date}/analysis")
+    assert res_daily.status_code == 200
+    sync_status = res_daily.json()["garmin_sync_status"]
+    assert sync_status["connected"] is True
+    assert sync_status["session_expired"] is True
+    assert sync_status["status"] == "expired"
+    assert sync_status["missing_dates"] == []
+
+    # 4. POST /api/garmin/activities/import must return 401 (not 400)
+    res_import = client.post("/api/garmin/activities/import", data={"activity_id": "12345"})
+    assert res_import.status_code == 401
+
+    # 5. POST /api/garmin/sync (activities) must return 401 (not 502)
+    res_sync_walks = client.post("/api/garmin/sync", json={"include_walks": True, "include_epochs": False})
+    assert res_sync_walks.status_code == 401
+
+    # 6. POST /api/garmin/sync (epochs only) must return 401 (must not silently swallow auth error)
+    res_sync_epochs = client.post("/api/garmin/sync", json={"include_walks": False, "include_epochs": True})
+    assert res_sync_epochs.status_code == 401
+
+
+def test_garmin_reconnect_wipes_stale_tokens_and_clears_expired_status(monkeypatch, tmp_path):
+    """Expired oauth2_token.json marks session expired; reconnecting via /api/garmin/login
+    must wipe stale cached token files before authenticating and restore 'connected' status.
+    """
+    import types
+
+    client = TestClient(app)
+    user_sub = "garmin-reconnect-user"
+    app.dependency_overrides[_require_user] = lambda: {
+        "sub": user_sub,
+        "email": "reconnect@local",
+        "name": "Reconnect User",
+    }
+    main.DATA_DIR = tmp_path
+    upsert_user_settings(user_sub, {"garmin_email": "reconnect@garmin.com"})
+
+    data_root = _user_data_dir(user_sub)
+    token_dir = data_root / ".garminconnect"
+    token_dir.mkdir(parents=True, exist_ok=True)
+    stale_oauth1 = token_dir / "oauth1_token.json"
+    stale_oauth2 = token_dir / "oauth2_token.json"
+    stale_oauth1.write_text(json.dumps({"oauth_token": "stale"}), encoding="utf-8")
+    stale_oauth2.write_text(json.dumps({"refresh_token_expires_at": 1000000}), encoding="utf-8")
+
+    # Expired oauth2 refresh timestamp alone should report expired status
+    res_before = client.get("/api/user/settings")
+    assert res_before.status_code == 200
+    assert res_before.json()["garmin_session_status"] == "expired"
+    assert res_before.json()["garmin_session_expired"] is True
+
+    saw_clean_tokenstore = {"clean": False}
+
+    class MockGarminFreshLogin:
+        def __init__(self, email, password=None, *args, **kwargs):
+            self.email = email
+            self.password = password
+
+        def login(self, tokenstore=None):
+            tdir = Path(tokenstore)
+            # Stale token files must have been removed before fresh credential login
+            saw_clean_tokenstore["clean"] = not (tdir / "oauth1_token.json").exists() and not (tdir / "oauth2_token.json").exists()
+            # Simulate writing fresh non-expired tokens
+            (tdir / "oauth2_token.json").write_text(
+                json.dumps({"refresh_token_expires_at": 4102444800}),
+                encoding="utf-8",
+            )
+
+    garmin_module = types.ModuleType("garminconnect")
+    garmin_module.Garmin = MockGarminFreshLogin
+    sys.modules["garminconnect"] = garmin_module
+
+    res_login = client.post(
+        "/api/garmin/login",
+        json={"email": "reconnect@garmin.com", "password": "new-password"},
+    )
+    assert res_login.status_code == 200
+    assert res_login.json()["garmin_session_status"] == "connected"
+    assert saw_clean_tokenstore["clean"] is True
+
+    res_after = client.get("/api/user/settings")
+    assert res_after.status_code == 200
+    assert res_after.json()["garmin_session_status"] == "connected"
+    assert res_after.json()["garmin_session_expired"] is False
+
+
+def test_garmin_disconnect_removes_cached_tokenstore(tmp_path):
+    """Clearing garmin_email via POST /api/user/settings must remove cached .garminconnect tokens."""
+    client = TestClient(app)
+    user_sub = "garmin-disconnect-user"
+    app.dependency_overrides[_require_user] = lambda: {
+        "sub": user_sub,
+        "email": "disconnect@local",
+        "name": "Disconnect User",
+    }
+    main.DATA_DIR = tmp_path
+    upsert_user_settings(user_sub, {"garmin_email": "disconnect@garmin.com"})
+
+    data_root = _user_data_dir(user_sub)
+    token_dir = data_root / ".garminconnect"
+    token_dir.mkdir(parents=True, exist_ok=True)
+    (token_dir / "oauth2_token.json").write_text("{}", encoding="utf-8")
+    assert token_dir.exists()
+
+    res = client.post("/api/user/settings", json={"garmin_email": None})
+    assert res.status_code == 200
+    assert not token_dir.exists()
+
+    res_settings = client.get("/api/user/settings")
+    assert res_settings.status_code == 200
+    assert res_settings.json()["garmin_session_status"] == "disconnected"
+    assert res_settings.json()["garmin_session_expired"] is False

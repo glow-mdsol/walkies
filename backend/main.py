@@ -54,8 +54,10 @@ from analytics import (
     get_missing_coverage_dates,
 )
 from telemetry.garmin_epochs import (
+    _is_garmin_rate_limit_error,
     fetch_garmin_epochs_for_dates,
     fetch_garmin_epochs_with_coverage,
+    is_garmin_auth_error,
     resolve_sync_date_range,
 )
 from telemetry.carelink_normalizer import (
@@ -978,13 +980,21 @@ def daily_range_analysis(
     )
     settings = get_user_settings(user_sub) or {}
     garmin_connected = bool(settings.get("garmin_email"))
+    garmin_session_status = _get_garmin_session_status(settings, data_root)
+    garmin_expired = garmin_session_status == "expired"
     auto_fetch_enabled = bool(settings.get("auto_fetch_garmin", True))
     max_lookback = int(settings.get("max_auto_fetch_days", 30))
-    missing_dates = get_missing_coverage_dates(user_sub, date_list, provider="garmin", max_lookback_days=max_lookback) if garmin_connected else []
+    missing_dates = (
+        get_missing_coverage_dates(user_sub, date_list, provider="garmin", max_lookback_days=max_lookback)
+        if garmin_connected and not garmin_expired
+        else []
+    )
     result["garmin_sync_status"] = {
         "connected": garmin_connected,
+        "session_expired": garmin_expired,
+        "session_status": garmin_session_status,
         "auto_fetch_enabled": auto_fetch_enabled,
-        "status": "missing" if missing_dates else "synced",
+        "status": "expired" if garmin_expired else ("missing" if missing_dates else "synced"),
         "missing_dates": missing_dates,
         "in_progress_dates": [d for d in date_list if is_garmin_fetch_in_progress(user_sub, d)],
     }
@@ -1080,13 +1090,21 @@ def daily_analysis_endpoint(
     )
     settings = get_user_settings(user_sub) or {}
     garmin_connected = bool(settings.get("garmin_email"))
+    garmin_session_status = _get_garmin_session_status(settings, data_root)
+    garmin_expired = garmin_session_status == "expired"
     auto_fetch_enabled = bool(settings.get("auto_fetch_garmin", True))
     max_lookback = int(settings.get("max_auto_fetch_days", 30))
-    missing_dates = get_missing_coverage_dates(user_sub, [date], provider="garmin", max_lookback_days=max_lookback) if garmin_connected else []
+    missing_dates = (
+        get_missing_coverage_dates(user_sub, [date], provider="garmin", max_lookback_days=max_lookback)
+        if garmin_connected and not garmin_expired
+        else []
+    )
     result["garmin_sync_status"] = {
         "connected": garmin_connected,
+        "session_expired": garmin_expired,
+        "session_status": garmin_session_status,
         "auto_fetch_enabled": auto_fetch_enabled,
-        "status": "missing" if missing_dates else "synced",
+        "status": "expired" if garmin_expired else ("missing" if missing_dates else "synced"),
         "missing_dates": missing_dates,
         "in_progress_dates": [d for d in [date] if is_garmin_fetch_in_progress(user_sub, d)],
     }
@@ -1255,7 +1273,8 @@ def route_compare(group_id: str, user: dict = Depends(_require_user)):
 @app.get('/api/user/settings')
 @app.get('/api/settings')
 def get_settings(user: dict = Depends(_require_user)):
-    settings = get_user_settings(user['sub'])
+    user_sub = user['sub']
+    settings = get_user_settings(user_sub)
     if settings is None:
         default_settings = {
             "user_type": "non_diabetic",
@@ -1269,20 +1288,29 @@ def get_settings(user: dict = Depends(_require_user)):
             "iob_calculation_method": None,
             "insulin_profile": None,
         }
-        upsert_user_settings(user['sub'], default_settings, is_admin_caller=_is_admin_user(user))
-        settings = get_user_settings(user['sub'])
+        upsert_user_settings(user_sub, default_settings, is_admin_caller=_is_admin_user(user))
+        settings = get_user_settings(user_sub)
     if _is_admin_user(user):
         settings["is_admin"] = True
+    data_root = _user_data_dir(user_sub)
+    garmin_session_status = _get_garmin_session_status(settings, data_root)
+    settings["garmin_session_status"] = garmin_session_status
+    settings["garmin_session_expired"] = garmin_session_status == "expired"
     return settings
 
 
 @app.post('/api/user/settings')
 @app.post('/api/settings')
 def update_settings(settings: dict, user: dict = Depends(_require_user)):
+    user_sub = user['sub']
+    previous_settings = get_user_settings(user_sub) or {}
     try:
-        upsert_user_settings(user['sub'], settings, is_admin_caller=_is_admin_user(user))
+        upsert_user_settings(user_sub, settings, is_admin_caller=_is_admin_user(user))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if previous_settings.get("garmin_email") and not settings.get("garmin_email"):
+        _clear_garmin_tokenstore(_user_data_dir(user_sub), remove_dir=True)
+        logger.info(f"Cleared Garmin Connect tokenstore on disconnect for user sub: {user_sub}", extra={"user_sub": user_sub})
     return {"status": "ok"}
 
 
@@ -1438,6 +1466,90 @@ def update_activity_modality(
     }
 
 
+GARMIN_SESSION_EXPIRED_DETAIL = "Garmin Connect session expired. Please reconnect in Settings."
+
+
+def _garmin_token_dir(data_root: Path) -> Path:
+    return data_root / ".garminconnect"
+
+
+def _garmin_expired_marker(data_root: Path) -> Path:
+    return _garmin_token_dir(data_root) / ".session_expired"
+
+
+def _clear_garmin_tokenstore(data_root: Path, remove_dir: bool = False) -> None:
+    token_dir = _garmin_token_dir(data_root)
+    if not token_dir.exists():
+        return
+    if remove_dir:
+        shutil.rmtree(token_dir, ignore_errors=True)
+        return
+    for entry in token_dir.iterdir():
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+        except OSError:
+            pass
+
+
+def _mark_garmin_session_expired(data_root: Path, reason: str = "") -> None:
+    token_dir = _garmin_token_dir(data_root)
+    token_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "expired_at": datetime.now(timezone.utc).isoformat(),
+        "reason": str(reason or "Session expired")[:500],
+    }
+    try:
+        _garmin_expired_marker(data_root).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_garmin_session_expired(data_root: Path) -> None:
+    marker = _garmin_expired_marker(data_root)
+    if marker.exists():
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+
+def _clear_garmin_error_cooldowns(user_sub: str) -> None:
+    try:
+        from analytics.db import analytics_conn
+
+        with analytics_conn() as conn:
+            conn.execute(
+                "DELETE FROM provider_sync_coverage WHERE user_sub = ? AND provider = 'garmin' AND status = 'error'",
+                (user_sub,),
+            )
+    except Exception:
+        pass
+
+
+def _get_garmin_session_status(settings: dict | None, data_root: Path) -> str:
+    if not settings or not settings.get("garmin_email"):
+        return "disconnected"
+    if _garmin_expired_marker(data_root).exists():
+        return "expired"
+    oauth2_file = _garmin_token_dir(data_root) / "oauth2_token.json"
+    if oauth2_file.exists():
+        try:
+            token_data = json.loads(oauth2_file.read_text(encoding="utf-8"))
+            refresh_exp = token_data.get("refresh_token_expires_at")
+            if isinstance(refresh_exp, (int, float)) and refresh_exp > 0 and refresh_exp < time.time():
+                return "expired"
+            oauth1_file = _garmin_token_dir(data_root) / "oauth1_token.json"
+            access_exp = token_data.get("expires_at")
+            if not oauth1_file.exists() and isinstance(access_exp, (int, float)) and access_exp > 0 and access_exp < time.time():
+                return "expired"
+        except Exception:
+            return "expired"
+    return "connected"
+
+
 @app.post("/api/garmin/login")
 def garmin_login(
     payload: dict,
@@ -1449,46 +1561,48 @@ def garmin_login(
 
     user_sub = user['sub']
     data_root = _user_data_dir(user_sub)
-    token_store = str(data_root / ".garminconnect")
+    token_store = str(_garmin_token_dir(data_root))
     os.makedirs(token_store, exist_ok=True)
 
     if mfa_code:
-        logger.info(f"Received MFA code submission for user sub: {user_sub}")
+        logger.info(f"Received MFA code submission for user sub: {user_sub}", extra={"user_sub": user_sub})
         state = active_auth_attempts.get(user_sub)
         if not state:
-            logger.warning(f"MFA submission failed: No active Garmin login session found for user sub: {user_sub}")
+            logger.warning(f"MFA submission failed: No active Garmin login session found for user sub: {user_sub}", extra={"user_sub": user_sub})
             raise HTTPException(status_code=400, detail="No active login session. Please restart connect.")
         try:
             state.mfa_code_queue.put(mfa_code, timeout=5)
             state.mfa_received.set()
         except queue.Full:
-            logger.warning(f"MFA submission failed: queue full for user sub: {user_sub}")
+            logger.warning(f"MFA submission failed: queue full for user sub: {user_sub}", extra={"user_sub": user_sub})
             raise HTTPException(status_code=400, detail="MFA code already submitted or queue full.")
 
         completed = state.auth_completed.wait(timeout=15)
         if not completed:
             active_auth_attempts.pop(user_sub, None)
-            logger.error(f"Garmin MFA login timed out completing MFA authentication for user sub: {user_sub}")
+            logger.error(f"Garmin MFA login timed out completing MFA authentication for user sub: {user_sub}", extra={"user_sub": user_sub})
             raise HTTPException(status_code=504, detail="Garmin login timed out completing MFA authentication.")
 
         if state.error:
             err = state.error
             active_auth_attempts.pop(user_sub, None)
-            logger.error(f"Garmin MFA login worker finished with error for user sub: {user_sub}. Error: {err}")
+            logger.error(f"Garmin MFA login worker finished with error for user sub: {user_sub}. Error: {err}", extra={"user_sub": user_sub})
             raise HTTPException(status_code=400, detail=f"Login failed: {err}")
 
-        # Update garmin_email on success
+        # Update garmin_email and clear any expired session markers on success
         settings = get_user_settings(user_sub) or {}
         settings["garmin_email"] = email
         upsert_user_settings(user_sub, settings)
+        _clear_garmin_session_expired(data_root)
+        _clear_garmin_error_cooldowns(user_sub)
 
         active_auth_attempts.pop(user_sub, None)
-        logger.info(f"Garmin MFA authentication succeeded for user sub: {user_sub}")
-        return {"status": "success", "message": "Successfully authenticated with Garmin!"}
+        logger.info(f"Garmin MFA authentication succeeded for user sub: {user_sub}", extra={"user_sub": user_sub})
+        return {"status": "success", "message": "Successfully authenticated with Garmin!", "garmin_session_status": "connected"}
 
-    # Initial Auth Trigger
-    # Set up auth state
-    logger.info(f"Initiating Garmin login connection trigger for user sub: {user_sub}, email: {email}")
+    # Initial Auth Trigger — clear any stale/expired cached tokens so Garmin performs a fresh login
+    logger.info(f"Initiating Garmin login connection trigger for user sub: {user_sub}, email: {email}", extra={"user_sub": user_sub})
+    _clear_garmin_tokenstore(data_root, remove_dir=False)
     state = GarminAuthState()
     active_auth_attempts[user_sub] = state
 
@@ -1543,13 +1657,15 @@ def garmin_login(
                 clean_err = "Invalid Garmin email or password. Please verify your credentials and try again."
             raise HTTPException(status_code=400, detail=clean_err)
 
-        # Immediate success (no MFA needed or cached session reused)
+        # Immediate success (no MFA needed)
         settings = get_user_settings(user_sub) or {}
         settings["garmin_email"] = email
         upsert_user_settings(user_sub, settings)
+        _clear_garmin_session_expired(data_root)
+        _clear_garmin_error_cooldowns(user_sub)
         active_auth_attempts.pop(user_sub, None)
-        logger.info(f"Garmin connection established successfully (no MFA required) for user sub: {user_sub}")
-        return {"status": "success"}
+        logger.info(f"Garmin connection established successfully (no MFA required) for user sub: {user_sub}", extra={"user_sub": user_sub})
+        return {"status": "success", "garmin_session_status": "connected"}
 
     if state.mfa_requested.is_set():
         logger.info(f"Garmin login requires MFA challenge for user sub: {user_sub}")
@@ -1611,21 +1727,14 @@ def get_garmin_activities(
 
     garmin_email = settings["garmin_email"]
     data_root = _user_data_dir(user_sub)
-    token_store = str(data_root / ".garminconnect")
-
-    from garminconnect import Garmin
-    try:
-        client = Garmin(email=garmin_email, password="")
-        client.login(tokenstore=token_store)
-    except Exception as e:
-        logger.error(f"Garmin session authentication failed: {e}", exc_info=True)
-        raise HTTPException(status_code=401, detail=f"Garmin session invalid: {e}. Please reconnect in Settings.")
+    client = _get_garmin_client(user_sub, data_root)
 
     try:
         activities = client.get_activities(0, min(max(1, limit), 50))
     except Exception as e:
-        logger.error(f"Garmin API activities fetch failed: {e}", exc_info=True)
-        raise HTTPException(status_code=502, detail=f"Garmin API call failed: {e}")
+        _raise_garmin_upstream_http_error(e, user_sub, data_root, default_status=502, default_prefix="Garmin API call failed")
+
+    _clear_garmin_session_expired(data_root)
 
     imported_activity_ids = set()
     imported_start_times = set()
@@ -1682,16 +1791,8 @@ async def import_selected_garmin_activity(
     if not settings or not settings.get("garmin_email"):
         raise HTTPException(status_code=400, detail="Garmin Connect not configured.")
 
-    garmin_email = settings["garmin_email"]
     data_root = _user_data_dir(user_sub)
-    token_store = str(data_root / ".garminconnect")
-
-    from garminconnect import Garmin
-    try:
-        client = Garmin(email=garmin_email, password="")
-        client.login(tokenstore=token_store)
-    except Exception as e:
-        raise HTTPException(status_code=401, detail=f"Garmin session invalid: {e}. Please reconnect.")
+    client = _get_garmin_client(user_sub, data_root)
 
     carelink_bytes = None
     carelink_filename = None
@@ -1720,41 +1821,67 @@ async def import_selected_garmin_activity(
             gpx_filename=gpx_filename,
         )
     except Exception as e:
-        logger.error(f"Failed to import Garmin activity {activity_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=400, detail=f"Failed to import Garmin activity: {e}")
+        _raise_garmin_upstream_http_error(e, user_sub, data_root, default_status=400, default_prefix="Failed to import Garmin activity")
 
+    _clear_garmin_session_expired(data_root)
     return {"status": "ok", "walk": imported_walk}
 
 
 def _get_garmin_client(user_sub: str, data_root: Path):
     settings = get_user_settings(user_sub)
     if not settings or not settings.get("garmin_email"):
-        logger.warning(f"Garmin client init aborted: no Garmin email connected for user sub: {user_sub}")
+        logger.warning(f"Garmin client init aborted: no Garmin email connected for user sub: {user_sub}", extra={"user_sub": user_sub})
         raise HTTPException(status_code=400, detail="Garmin Connect not configured.")
     garmin_email = settings["garmin_email"]
-    token_store = str(data_root / ".garminconnect")
+    token_store = str(_garmin_token_dir(data_root))
     from garminconnect import Garmin
     try:
-        logger.info(f"Logging into Garmin using tokenstore at {token_store} for user sub: {user_sub}")
+        logger.info(f"Logging into Garmin using tokenstore at {token_store} for user sub: {user_sub}", extra={"user_sub": user_sub})
         client = Garmin(email=garmin_email, password="")
         client.login(tokenstore=token_store)
         return client
     except Exception as e:
-        logger.error(f"Garmin session authentication failed for user sub: {user_sub}. Error: {e}", exc_info=True)
-        raise HTTPException(status_code=401, detail=f"Garmin session invalid: {e}. Please reconnect.")
+        logger.error(f"Garmin session authentication failed for user sub: {user_sub}. Error: {e}", exc_info=True, extra={"user_sub": user_sub})
+        _mark_garmin_session_expired(data_root, str(e))
+        raise HTTPException(status_code=401, detail=GARMIN_SESSION_EXPIRED_DETAIL)
 
 
 def _classify_garmin_upstream_error(exc: Exception) -> str:
-    err_msg = str(getattr(exc, "detail", exc)).lower()
-    if (isinstance(exc, HTTPException) and exc.status_code == 401) or any(
-        w in err_msg for w in ("401", "unauthorized", "expired", "invalid session", "reconnect")
-    ):
+    if (isinstance(exc, HTTPException) and exc.status_code == 401) or is_garmin_auth_error(exc):
         return "auth"
-    if (isinstance(exc, HTTPException) and exc.status_code == 429) or any(
-        w in err_msg for w in ("429", "too many requests", "rate limit")
-    ):
+    if (isinstance(exc, HTTPException) and exc.status_code == 429) or _is_garmin_rate_limit_error(exc):
         return "rate_limit"
     return "other"
+
+
+def _raise_garmin_upstream_http_error(
+    exc: Exception,
+    user_sub: str,
+    data_root: Path,
+    default_status: int = 502,
+    default_prefix: str = "Garmin API call failed",
+) -> None:
+    if isinstance(exc, HTTPException):
+        if exc.status_code == 401:
+            _mark_garmin_session_expired(data_root, str(exc.detail))
+        raise exc
+    kind = _classify_garmin_upstream_error(exc)
+    if kind == "auth":
+        logger.error(
+            f"Garmin Connect session expired during API call for user sub: {user_sub}. Error: {exc}",
+            exc_info=True,
+            extra={"user_sub": user_sub},
+        )
+        _mark_garmin_session_expired(data_root, str(exc))
+        raise HTTPException(status_code=401, detail=GARMIN_SESSION_EXPIRED_DETAIL)
+    if kind == "rate_limit":
+        logger.warning(
+            f"Garmin Connect rate-limited (429) for user sub: {user_sub}. Error: {exc}",
+            extra={"user_sub": user_sub},
+        )
+        raise HTTPException(status_code=429, detail="Garmin Connect rate limit reached. Please retry later.")
+    logger.error(f"{default_prefix} for user sub: {user_sub}. Error: {exc}", exc_info=True, extra={"user_sub": user_sub})
+    raise HTTPException(status_code=default_status, detail=f"{default_prefix}: {exc}")
 
 
 @app.get("/api/garmin/coverage")
@@ -1909,7 +2036,8 @@ def auto_fetch_garmin_endpoint(
         err_now_iso = err_now.isoformat()
         cooldown_iso = (err_now + timedelta(minutes=5)).isoformat()
         if kind == "auth":
-            msg = "Garmin session expired. Please reconnect in settings."
+            msg = GARMIN_SESSION_EXPIRED_DETAIL
+            _mark_garmin_session_expired(data_root, str(exc))
             for d in affected_dates:
                 upsert_provider_coverage(
                     user_sub=user_sub,
@@ -2033,6 +2161,7 @@ def auto_fetch_garmin_endpoint(
                     extra={"user_sub": user_sub},
                 )
 
+        _clear_garmin_session_expired(data_root)
         logger.info(
             f"Auto-fetch Garmin completed for user sub: {user_sub}: {epochs_count} epochs upserted, {len(walks_imported)} walk(s) imported across {len(touched_dates)} day(s)",
             extra={"user_sub": user_sub},
@@ -2082,28 +2211,17 @@ def sync_garmin_walks(
         logger.warning(f"Garmin sync aborted: no Garmin email connected for user sub: {user_sub}")
         raise HTTPException(status_code=400, detail="Garmin Connect not configured.")
 
-    garmin_email = settings["garmin_email"]
     data_root = _user_data_dir(user_sub)
-    token_store = str(data_root / ".garminconnect")
-
-    from garminconnect import Garmin
-    try:
-        logger.info(f"Logging into Garmin using tokenstore at {token_store} for user sub: {user_sub}")
-        client = Garmin(email=garmin_email, password="")
-        client.login(tokenstore=token_store)
-    except Exception as e:
-        logger.error(f"Garmin session authentication failed for user sub: {user_sub}. Error: {e}", exc_info=True)
-        raise HTTPException(status_code=401, detail=f"Garmin session invalid: {e}. Please reconnect.")
+    client = _get_garmin_client(user_sub, data_root)
 
     imported_walks = []
     if include_walks and hasattr(client, "get_activities"):
         try:
-            logger.info(f"Fetching recent Garmin activities list for user sub: {user_sub}")
+            logger.info(f"Fetching recent Garmin activities list for user sub: {user_sub}", extra={"user_sub": user_sub})
             activities = client.get_activities(0, 10)
-            logger.info(f"Successfully fetched {len(activities)} activities from Garmin API")
+            logger.info(f"Successfully fetched {len(activities)} activities from Garmin API", extra={"user_sub": user_sub})
         except Exception as e:
-            logger.error(f"Garmin API activities fetch failed for user sub: {user_sub}. Error: {e}", exc_info=True)
-            raise HTTPException(status_code=502, detail=f"Garmin API call failed: {e}")
+            _raise_garmin_upstream_http_error(e, user_sub, data_root, default_status=502, default_prefix="Garmin API call failed")
 
         for act in activities:
             if not is_supported_garmin_activity(act):
@@ -2164,17 +2282,22 @@ def sync_garmin_walks(
                 )
                 imported_walks.append(walk_info)
             except Exception as e:
-                logger.error(f"Failed to import activity {activity_id}: {e}", exc_info=True)
+                if _classify_garmin_upstream_error(e) in ("auth", "rate_limit"):
+                    _raise_garmin_upstream_http_error(e, user_sub, data_root, default_status=502, default_prefix="Garmin activity download failed")
+                logger.error(f"Failed to import activity {activity_id}: {e}", exc_info=True, extra={"user_sub": user_sub})
                 continue
 
     epochs_upserted = 0
     if include_epochs:
         walk_windows, linked_by_date = _get_user_walk_windows_and_summaries(user_sub, data_root)
-        epochs_rows, summary_rows = fetch_garmin_epochs_for_dates(
-            client=client,
-            dates=sync_dates,
-            walk_windows=walk_windows,
-        )
+        try:
+            epochs_rows, summary_rows = fetch_garmin_epochs_for_dates(
+                client=client,
+                dates=sync_dates,
+                walk_windows=walk_windows,
+            )
+        except Exception as e:
+            _raise_garmin_upstream_http_error(e, user_sub, data_root, default_status=502, default_prefix="Garmin epoch fetch failed")
         if epochs_rows:
             epochs_upserted = upsert_activity_epochs(user_sub, epochs_rows)
         for s_row in summary_rows:
@@ -2192,6 +2315,7 @@ def sync_garmin_walks(
             except Exception as exc:
                 logger.warning(f"Failed to recompute daily analytics for {d_str}: {exc}")
 
+    _clear_garmin_session_expired(data_root)
     settings["last_garmin_sync_at"] = datetime.now(timezone.utc).isoformat()
     upsert_user_settings(user_sub, settings)
 

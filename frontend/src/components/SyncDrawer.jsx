@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Activity, CheckCircle2, CloudOff, RefreshCw, Settings, Watch, X } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, CloudOff, RefreshCw, Settings, Watch, X } from 'lucide-react'
 
 const PRESET_DAYS = [3, 7, 14, 30]
 
@@ -13,6 +13,7 @@ export default function SyncDrawer({
   open,
   onClose,
   userSettings,
+  garminSessionExpired = false,
   syncStartDate,
   syncEndDate,
   onStartDateChange,
@@ -26,6 +27,7 @@ export default function SyncDrawer({
   onSyncDexcom,
   onSyncAll,
   onOpenSettings,
+  onReconnectGarmin,
 }) {
   useEffect(() => {
     if (!open) return undefined
@@ -42,6 +44,7 @@ export default function SyncDrawer({
   const hasCarelink = Boolean(userSettings?.carelink_email)
   const hasDexcom = Boolean(userSettings?.dexcom_username)
   const connectedCount = [hasGarmin, hasCarelink, hasDexcom].filter(Boolean).length
+  const syncableCount = [hasGarmin && !garminSessionExpired, hasCarelink, hasDexcom].filter(Boolean).length
   const anySyncing = syncingGarmin || syncingCarelink || syncingDexcom
 
   const applyPreset = (days) => {
@@ -166,7 +169,7 @@ export default function SyncDrawer({
                 </div>
               </div>
 
-              {connectedCount > 1 && (
+              {syncableCount > 1 && (
                 <button
                   type="button"
                   className="btn-primary"
@@ -175,7 +178,7 @@ export default function SyncDrawer({
                   onClick={onSyncAll}
                 >
                   <RefreshCw size={15} className={anySyncing ? 'icon-spin' : ''} />
-                  <span>{anySyncing ? 'Syncing Connected Providers…' : `Sync All (${connectedCount} Providers)`}</span>
+                  <span>{anySyncing ? 'Syncing Connected Providers…' : `Sync All (${syncableCount} Active Providers)`}</span>
                 </button>
               )}
 
@@ -183,11 +186,21 @@ export default function SyncDrawer({
                 <ProviderSyncRow
                   title="Garmin Connect"
                   subtitle={hasGarmin ? userSettings.garmin_email : 'Not connected'}
-                  detail="Activities (FIT) + 15-min intraday step epochs"
+                  detail={
+                    hasGarmin && garminSessionExpired
+                      ? 'Session expired — reconnect to resume workout & epoch sync'
+                      : 'Activities (FIT) + 15-min intraday step epochs'
+                  }
                   connected={hasGarmin}
+                  expired={hasGarmin && garminSessionExpired}
                   syncing={syncingGarmin}
                   Icon={Watch}
                   onSync={onSyncGarmin}
+                  onReconnect={() => {
+                    onClose()
+                    if (onReconnectGarmin) onReconnectGarmin()
+                    else onOpenSettings('garmin')
+                  }}
                   onConfigure={() => {
                     onClose()
                     onOpenSettings('garmin')
@@ -230,14 +243,25 @@ export default function SyncDrawer({
   )
 }
 
-function ProviderSyncRow({ title, subtitle, detail, connected, syncing, Icon, onSync, onConfigure }) {
+function ProviderSyncRow({
+  title,
+  subtitle,
+  detail,
+  connected,
+  expired = false,
+  syncing,
+  Icon,
+  onSync,
+  onReconnect,
+  onConfigure,
+}) {
   return (
     <div
       style={{
         padding: '0.85rem 0.95rem',
         borderRadius: 'var(--radius-lg)',
-        background: 'var(--surface)',
-        border: '1px solid var(--border)',
+        background: expired ? 'var(--status-warn-bg)' : 'var(--surface)',
+        border: `1px solid ${expired ? 'var(--status-warn-border)' : 'var(--border)'}`,
         display: 'flex',
         flexDirection: 'column',
         gap: '0.55rem',
@@ -255,7 +279,11 @@ function ProviderSyncRow({ title, subtitle, detail, connected, syncing, Icon, on
             </div>
           </div>
         </div>
-        {connected ? (
+        {expired ? (
+          <span className="badge-pill" style={{ background: 'var(--status-danger-bg)', color: 'var(--status-danger)', borderColor: 'var(--status-danger-border)' }}>
+            <AlertTriangle size={12} /> Session Expired
+          </span>
+        ) : connected ? (
           <span className="badge-pill" style={{ background: 'var(--status-ok-bg)', color: 'var(--status-ok)', borderColor: 'var(--status-ok-border)' }}>
             <CheckCircle2 size={12} /> Connected
           </span>
@@ -266,7 +294,16 @@ function ProviderSyncRow({ title, subtitle, detail, connected, syncing, Icon, on
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
         <span className="hint" style={{ margin: 0 }}>{detail}</span>
-        {connected ? (
+        {expired ? (
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={onReconnect}
+            style={{ padding: '0.32rem 0.72rem', fontSize: '0.78rem', flexShrink: 0 }}
+          >
+            Reconnect
+          </button>
+        ) : connected ? (
           <button
             type="button"
             className="btn-secondary"
