@@ -1,7 +1,10 @@
 import { useState, useEffect } from 'react'
+import { AlertTriangle, ArrowLeft, Shield, User } from 'lucide-react'
 import SystemLogsSection from './SystemLogsSection'
 import DexcomSyncModal from './DexcomSyncModal'
 import { mmolToDisplay, displayToMmol } from '../utils/glucoseUnits'
+import { useToast } from '../context/ToastContext'
+import { useConfirm } from '../context/ConfirmContext'
 
 export const DEFAULT_USER_SETTINGS = {
   user_type: 'non_diabetic',
@@ -198,6 +201,8 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
     return { ...DEFAULT_USER_SETTINGS }
   })
   
+  const toast = useToast()
+  const confirm = useConfirm()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const [saved, setSaved] = useState(false)
@@ -207,9 +212,13 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
   const [activeTab, setActiveTab] = useState(initialTab)
 
   const handleDeleteAccount = async () => {
-    if (!window.confirm("Are you sure you want to permanently delete your account and all walk telemetry data? This action is irreversible.")) {
-      return
-    }
+    const ok = await confirm({
+      title: 'Permanently delete your account?',
+      description: 'This permanently erases your profile, connected provider tokens, and all recorded activity and glycemic telemetry. This action cannot be undone.',
+      confirmLabel: 'Delete Account',
+      tone: 'danger',
+    })
+    if (!ok) return
     setDeletingAccount(true)
     setDeleteError(null)
     try {
@@ -353,7 +362,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
 
       setCarelinkStatus('connected')
       updateRoot('carelink_email', payload.username)
-      alert(`Successfully connected to CareLink account: ${payload.username}`)
+      toast.success('Connected to CareLink', `Signed in as ${payload.username}`)
     } catch (err) {
       setCarelinkStatus('error')
       setCarelinkError(err.message)
@@ -363,7 +372,13 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
   }
 
   const handleCarelinkDisconnect = async () => {
-    if (!window.confirm('Are you sure you want to disconnect CareLink? This deletes your session tokens.')) return
+    const ok = await confirm({
+      title: 'Disconnect Medtronic CareLink?',
+      description: 'This deletes your stored CareLink session tokens. Existing imported data remains intact.',
+      confirmLabel: 'Disconnect CareLink',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       const updatedSettings = { ...form, carelink_email: null }
       const res = await apiFetch('/api/user/settings', {
@@ -375,9 +390,9 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       setCarelinkStatus('idle')
       setCarelinkFile(null)
       updateRoot('carelink_email', null)
-      alert('Disconnected from CareLink.')
+      toast.info('Disconnected from CareLink')
     } catch (err) {
-      alert(err.message)
+      toast.error('Disconnect failed', err.message)
     }
   }
 
@@ -400,7 +415,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       } else {
         setGarminStatus('connected')
         updateRoot('garmin_email', garminEmailInput)
-        alert('Connected to Garmin Connect successfully!')
+        toast.success('Connected to Garmin Connect')
       }
     } catch (err) {
       setGarminStatus('error')
@@ -424,7 +439,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
 
       setGarminStatus('connected')
       updateRoot('garmin_email', garminEmailInput)
-      alert('Connected to Garmin Connect successfully!')
+      toast.success('Connected to Garmin Connect')
     } catch (err) {
       setGarminStatus('mfa_required')
       setGarminError(err.message)
@@ -432,7 +447,13 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
   }
 
   const handleGarminDisconnect = async () => {
-    if (!window.confirm('Are you sure you want to disconnect your Garmin account? This deletes cached tokens.')) return
+    const ok = await confirm({
+      title: 'Disconnect Garmin Connect?',
+      description: 'This deletes your cached Garmin OAuth tokens. Previously imported activities remain in your library.',
+      confirmLabel: 'Disconnect Garmin',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       const updatedSettings = { ...form, garmin_email: null }
       const res = await apiFetch('/api/user/settings', {
@@ -446,9 +467,9 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       setGarminPasswordInput('')
       setGarminMfaCode('')
       updateRoot('garmin_email', null)
-      alert('Disconnected from Garmin Connect.')
+      toast.info('Disconnected from Garmin Connect')
     } catch (err) {
-      alert(err.message)
+      toast.error('Disconnect failed', err.message)
     }
   }
 
@@ -462,31 +483,32 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
     <div className="insulin-setup">
       <div className="insulin-setup-header">
         {onBack && !isRegistration && (
-          <button className="btn-back" onClick={onBack} style={{ marginRight: '0.5rem' }}>← Back</button>
+          <button type="button" className="btn-back" onClick={onBack}>
+            <ArrowLeft size={15} />
+            <span>Back</span>
+          </button>
         )}
-        <h2>{isRegistration ? 'Complete Your Profile Registration' : 'UserSettings'}</h2>
+        <h2>{isRegistration ? 'Complete Your Profile Registration' : 'Settings'}</h2>
       </div>
 
       <p className="insulin-setup-description">
         {isRegistration
-          ? 'Before using Trek GM, please complete your user profile. This enables personalization of BGM metrics and safety analysis.'
-          : 'Update your clinical treatment configurations. These settings drive insulin stress, active IOB decay, and target range calculations.'}
+          ? 'Before using Walkies, please complete your profile. This personalizes glycemic thresholds, insulin decay, and %HRR effort zones.'
+          : 'Configure your clinical profile, physiological %HRR parameters, connected providers, and diagnostic logs.'}
       </p>
 
-      <div className="home-tabs" style={{ marginBottom: '1.25rem', justifyContent: 'flex-start', borderBottom: '1px solid var(--border-muted)', paddingBottom: '1px' }}>
+      <div className="analysis-tabs home-tabs" style={{ justifyContent: 'flex-start' }}>
         <button
           className={`home-tab${activeTab === 'clinical' ? ' home-tab--active' : ''}`}
           onClick={() => setActiveTab('clinical')}
           type="button"
-          style={{ borderBottom: 'none' }}
         >
-          Clinical Settings
+          Clinical &amp; Physiology
         </button>
         <button
           className={`home-tab${activeTab === 'garmin' ? ' home-tab--active' : ''}`}
           onClick={() => setActiveTab('garmin')}
           type="button"
-          style={{ borderBottom: 'none' }}
         >
           Garmin Sync
         </button>
@@ -494,7 +516,6 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
           className={`home-tab${activeTab === 'carelink' ? ' home-tab--active' : ''}`}
           onClick={() => setActiveTab('carelink')}
           type="button"
-          style={{ borderBottom: 'none' }}
         >
           CareLink Sync
         </button>
@@ -502,7 +523,6 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
           className={`home-tab${activeTab === 'dexcom' ? ' home-tab--active' : ''}`}
           onClick={() => setActiveTab('dexcom')}
           type="button"
-          style={{ borderBottom: 'none' }}
         >
           Dexcom Sync
         </button>
@@ -510,7 +530,6 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
           className={`home-tab${activeTab === 'logs' ? ' home-tab--active' : ''}`}
           onClick={() => setActiveTab('logs')}
           type="button"
-          style={{ borderBottom: 'none' }}
         >
           System Logs
         </button>
@@ -520,36 +539,25 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
         {activeTab === 'clinical' && (
           <>
         <FieldRow label="Account Access Role" hint="Platform diagnostic access level and permissions">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', paddingTop: '0.2rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', paddingTop: '0.2rem', flexWrap: 'wrap' }}>
             {form.is_admin ? (
-              <span style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                padding: '0.25rem 0.65rem',
-                borderRadius: '9999px',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                background: '#e0f2fe',
-                color: '#0369a1',
-                border: '1px solid #bae6fd',
-              }}>
-                🛡️ Administrator
+              <span
+                className="badge-pill"
+                style={{
+                  padding: '0.24rem 0.65rem',
+                  fontSize: '0.8rem',
+                  background: 'var(--status-info-bg)',
+                  color: 'var(--status-info)',
+                  borderColor: 'var(--status-info-border)',
+                }}
+              >
+                <Shield size={13} />
+                <span>Administrator</span>
               </span>
             ) : (
-              <span style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                padding: '0.25rem 0.65rem',
-                borderRadius: '9999px',
-                fontSize: '0.85rem',
-                fontWeight: 500,
-                background: '#f1f5f9',
-                color: '#475569',
-                border: '1px solid #e2e8f0',
-              }}>
-                👤 Standard User
+              <span className="badge-pill" style={{ padding: '0.24rem 0.65rem', fontSize: '0.8rem' }}>
+                <User size={13} />
+                <span>Standard User</span>
               </span>
             )}
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -649,9 +657,9 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
         )}
 
         {form.insulin_type === 'None' && (
-          <div className="setup-preview" style={{ background: '#f0fdf4', borderColor: '#bbf7d0', color: '#166534' }}>
-            <span className="setup-preview-label">Non-Insulin Configuration:</span>
-            <span>No insulin or pump-specific parameters are required. Click "Save Profile" to continue.</span>
+          <div className="setup-preview" style={{ background: 'var(--status-ok-bg)', borderColor: 'var(--status-ok-border)', color: 'var(--text)' }}>
+            <span className="setup-preview-label" style={{ color: 'var(--status-ok)' }}>Non-Insulin Configuration:</span>
+            <span>No insulin or pump-specific parameters are required. Click &ldquo;Save Profile&rdquo; to continue.</span>
           </div>
         )}
 
@@ -1019,7 +1027,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
               <div style={{ marginBottom: '1.5rem' }}>
                 {garminStatus === 'mfa_required' ? (
                   <form onSubmit={handleGarminMfaSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', maxWidth: '380px' }}>
-                    <div style={{ padding: '0.65rem 0.85rem', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 'var(--radius)', color: '#1e40af', fontSize: '0.85rem' }}>
+                    <div style={{ padding: '0.65rem 0.85rem', background: 'var(--status-info-bg)', border: '1px solid var(--status-info-border)', borderRadius: 'var(--radius)', color: 'var(--status-info)', fontSize: '0.85rem' }}>
                       <strong>Two-Factor Authentication:</strong> A verification code was sent by Garmin to your email or authenticator. Please enter it below.
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
@@ -1052,7 +1060,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
                       </button>
                     </div>
                     {garminError && (
-                      <div style={{ marginTop: '0.5rem', padding: '0.65rem 0.85rem', background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 'var(--radius)', color: '#991b1b', fontSize: '0.85rem' }}>
+                      <div style={{ marginTop: '0.5rem', padding: '0.65rem 0.85rem', background: 'var(--status-danger-bg)', border: '1px solid var(--status-danger-border)', borderRadius: 'var(--radius)', color: 'var(--status-danger)', fontSize: '0.85rem' }}>
                         {garminError}
                       </div>
                     )}
@@ -1095,16 +1103,16 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
                       <div style={{
                         marginTop: '0.25rem',
                         padding: '0.75rem 1rem',
-                        background: '#fef2f2',
-                        border: '1px solid #fca5a5',
+                        background: 'var(--status-danger-bg)',
+                        border: '1px solid var(--status-danger-border)',
                         borderRadius: 'var(--radius)',
-                        color: '#991b1b',
-                        fontSize: '0.88rem',
+                        color: 'var(--status-danger)',
+                        fontSize: '0.86rem',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '0.5rem'
                       }}>
-                        <span style={{ fontSize: '1.1rem' }}>⚠️</span>
+                        <AlertTriangle size={16} style={{ flexShrink: 0 }} />
                         <span>{garminError}</span>
                       </div>
                     )}

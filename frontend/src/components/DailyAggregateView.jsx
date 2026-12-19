@@ -1,5 +1,17 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Footprints,
+  Link2,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react'
+import {
   formatOrderPatternLabel,
   getModalityMeta,
   getSportMeta,
@@ -23,6 +35,9 @@ import {
   formatGlucose,
   formatGlucoseDelta,
 } from '../utils/glucoseUnits'
+import SportIcon from './SportIcon'
+import SharePopover from './SharePopover'
+import { useChartTheme } from '../context/ThemeContext'
 
 const CATEGORY_COLORS = {
   walking: '#10b981',
@@ -31,7 +46,7 @@ const CATEGORY_COLORS = {
   highly_active: '#ef4444',
   other: '#8b5cf6',
   sedentary: '#94a3b8',
-  sleeping: '#cbd5e1',
+  sleeping: '#64748b',
 }
 
 const CATEGORY_LABELS = {
@@ -61,19 +76,44 @@ export default function DailyAggregateView({
   onOpenSettings,
   shareToken = null,
   sharedInitialData = null,
+  activeTab = null, // 'daily' | 'trends' when controlled by Lifestyle Mode sub-nav
+  onTabChange = null,
 }) {
-  const [viewMode, setViewMode] = useState(
-    sharedInitialData?.share_type === 'range' ? 'range' : 'daily'
+  const chartTheme = useChartTheme()
+  const [internalViewMode, setInternalViewMode] = useState(
+    sharedInitialData?.share_type === 'range' ? 'range' : 'daily',
   )
+
+  const viewMode = shareToken
+    ? sharedInitialData?.share_type === 'range'
+      ? 'range'
+      : 'daily'
+    : activeTab
+      ? activeTab === 'trends'
+        ? 'range'
+        : 'daily'
+      : internalViewMode
+
+  const setViewMode = useCallback(
+    (nextMode) => {
+      if (onTabChange) {
+        onTabChange(nextMode === 'range' ? 'trends' : 'daily')
+      } else {
+        setInternalViewMode(nextMode)
+      }
+    },
+    [onTabChange],
+  )
+
   const [selectedDate, setSelectedDate] = useState(
-    sharedInitialData?.date || sharedInitialData?.end_date || todayIso()
+    sharedInitialData?.date || sharedInitialData?.end_date || todayIso(),
   )
   const [rangeDays, setRangeDays] = useState(7)
   const [dailyData, setDailyData] = useState(
-    sharedInitialData?.share_type === 'daily' ? sharedInitialData : null
+    sharedInitialData?.share_type === 'daily' ? sharedInitialData : null,
   )
   const [rangeData, setRangeData] = useState(
-    sharedInitialData?.share_type === 'range' ? sharedInitialData : null
+    sharedInitialData?.share_type === 'range' ? sharedInitialData : null,
   )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -82,11 +122,6 @@ export default function DailyAggregateView({
   const [garminSessionExpired, setGarminSessionExpired] = useState(false)
   const [garminFetchWarning, setGarminFetchWarning] = useState(null)
   const latestFetchSeqRef = useRef(0)
-
-  // Share modal state
-  const [showShareModal, setShowShareModal] = useState(false)
-  const [shareLinks, setShareLinks] = useState([])
-  const [creatingShare, setCreatingShare] = useState(false)
 
   const effectiveSettings = useMemo(() => {
     return (
@@ -110,15 +145,15 @@ export default function DailyAggregateView({
 
   const targetLowDisplay = mmolToDisplay(
     dailyData?.regimen?.target_low_mmol ?? effectiveSettings?.target_low_mmol ?? 4.0,
-    unit
+    unit,
   )
   const targetHighDisplay = mmolToDisplay(
     dailyData?.regimen?.target_high_mmol ?? effectiveSettings?.target_high_mmol ?? 8.0,
-    unit
+    unit,
   )
   const hypoDisplay = mmolToDisplay(
     dailyData?.regimen?.hypo_threshold_mmol ?? effectiveSettings?.hypo_threshold_mmol ?? 3.9,
-    unit
+    unit,
   )
 
   const checkAndTriggerGarminAutoFetch = useCallback(
@@ -144,7 +179,7 @@ export default function DailyAggregateView({
         }
         if (res.status === 429) {
           setGarminFetchWarning(
-            'Garmin Connect rate limit reached. Displaying local cached data; automatic sync will retry after cooldown.'
+            'Garmin Connect rate limit reached. Displaying local cached data; automatic sync will retry after cooldown.',
           )
           return
         }
@@ -152,7 +187,7 @@ export default function DailyAggregateView({
           const errPayload = await res.json().catch(() => ({}))
           setGarminFetchWarning(
             errPayload.detail ||
-              'Garmin Connect is temporarily unavailable. Displaying local cached data.'
+              'Garmin Connect is temporarily unavailable. Displaying local cached data.',
           )
           return
         }
@@ -162,7 +197,7 @@ export default function DailyAggregateView({
           if (isRangeView) {
             const startDateStr = shiftDateIso(targetDate, -(targetDays - 1))
             const rRes = await apiFetch(
-              `/api/daily/range?start_date=${encodeURIComponent(startDateStr)}&end_date=${encodeURIComponent(targetDate)}`
+              `/api/daily/range?start_date=${encodeURIComponent(startDateStr)}&end_date=${encodeURIComponent(targetDate)}`,
             )
             const rPayload = await rRes.json().catch(() => ({}))
             if (rRes.ok && requestSeq === latestFetchSeqRef.current) setRangeData(rPayload)
@@ -176,7 +211,7 @@ export default function DailyAggregateView({
         console.warn('Garmin auto-fetch error:', err)
         if (requestSeq === latestFetchSeqRef.current) {
           setGarminFetchWarning(
-            'Could not reach Garmin Connect right now. Displaying local cached data.'
+            'Could not reach Garmin Connect right now. Displaying local cached data.',
           )
         }
       } finally {
@@ -186,67 +221,71 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken]
+    [apiFetch, shareToken],
   )
 
-  const loadDailyData = useCallback(async (dateStr) => {
-    if (shareToken) return
-    if (!apiFetch) return
-    const reqSeq = ++latestFetchSeqRef.current
-    setLoading(true)
-    setError(null)
-    setAutoFetchingGarmin(false)
-    setGarminFetchWarning(null)
-    try {
-      const res = await apiFetch(`/api/daily/${encodeURIComponent(dateStr)}/analysis`)
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Failed to load daily correlation analysis')
-      if (reqSeq !== latestFetchSeqRef.current) return
-      setDailyData(payload)
-      if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
-        checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
+  const loadDailyData = useCallback(
+    async (dateStr) => {
+      if (shareToken || !apiFetch) return
+      const reqSeq = ++latestFetchSeqRef.current
+      setLoading(true)
+      setError(null)
+      setAutoFetchingGarmin(false)
+      setGarminFetchWarning(null)
+      try {
+        const res = await apiFetch(`/api/daily/${encodeURIComponent(dateStr)}/analysis`)
+        const payload = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(payload.detail || 'Failed to load daily correlation analysis')
+        if (reqSeq !== latestFetchSeqRef.current) return
+        setDailyData(payload)
+        if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+          checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
+        }
+      } catch (err) {
+        if (reqSeq === latestFetchSeqRef.current) {
+          setError(err.message || 'Could not load daily analysis')
+        }
+      } finally {
+        if (reqSeq === latestFetchSeqRef.current) {
+          setLoading(false)
+        }
       }
-    } catch (err) {
-      if (reqSeq === latestFetchSeqRef.current) {
-        setError(err.message || 'Could not load daily analysis')
-      }
-    } finally {
-      if (reqSeq === latestFetchSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [apiFetch, shareToken, checkAndTriggerGarminAutoFetch])
+    },
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch],
+  )
 
-  const loadRangeData = useCallback(async (endDateStr, daysCount) => {
-    if (shareToken) return
-    if (!apiFetch) return
-    const reqSeq = ++latestFetchSeqRef.current
-    setLoading(true)
-    setError(null)
-    setAutoFetchingGarmin(false)
-    setGarminFetchWarning(null)
-    try {
-      const startDateStr = shiftDateIso(endDateStr, -(daysCount - 1))
-      const res = await apiFetch(
-        `/api/daily/range?start_date=${encodeURIComponent(startDateStr)}&end_date=${encodeURIComponent(endDateStr)}`
-      )
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Failed to load multi-day summary')
-      if (reqSeq !== latestFetchSeqRef.current) return
-      setRangeData(payload)
-      if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
-        checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
+  const loadRangeData = useCallback(
+    async (endDateStr, daysCount) => {
+      if (shareToken || !apiFetch) return
+      const reqSeq = ++latestFetchSeqRef.current
+      setLoading(true)
+      setError(null)
+      setAutoFetchingGarmin(false)
+      setGarminFetchWarning(null)
+      try {
+        const startDateStr = shiftDateIso(endDateStr, -(daysCount - 1))
+        const res = await apiFetch(
+          `/api/daily/range?start_date=${encodeURIComponent(startDateStr)}&end_date=${encodeURIComponent(endDateStr)}`,
+        )
+        const payload = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(payload.detail || 'Failed to load multi-day summary')
+        if (reqSeq !== latestFetchSeqRef.current) return
+        setRangeData(payload)
+        if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+          checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
+        }
+      } catch (err) {
+        if (reqSeq === latestFetchSeqRef.current) {
+          setError(err.message || 'Could not load multi-day summary')
+        }
+      } finally {
+        if (reqSeq === latestFetchSeqRef.current) {
+          setLoading(false)
+        }
       }
-    } catch (err) {
-      if (reqSeq === latestFetchSeqRef.current) {
-        setError(err.message || 'Could not load multi-day summary')
-      }
-    } finally {
-      if (reqSeq === latestFetchSeqRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [apiFetch, shareToken, checkAndTriggerGarminAutoFetch])
+    },
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch],
+  )
 
   useEffect(() => {
     if (shareToken) return
@@ -256,57 +295,6 @@ export default function DailyAggregateView({
       loadRangeData(selectedDate, rangeDays)
     }
   }, [viewMode, selectedDate, rangeDays, loadDailyData, loadRangeData, shareToken])
-
-  const fetchShareLinks = useCallback(async () => {
-    if (!apiFetch || shareToken) return
-    try {
-      const startD = viewMode === 'daily' ? selectedDate : shiftDateIso(selectedDate, -(rangeDays - 1))
-      const endD = selectedDate
-      const res = await apiFetch(
-        `/api/daily/share-links?start_date=${encodeURIComponent(startD)}&end_date=${encodeURIComponent(endD)}&share_type=${viewMode}`
-      )
-      if (res.ok) {
-        const data = await res.json()
-        setShareLinks(data.links || [])
-      }
-    } catch {
-      // ignore
-    }
-  }, [apiFetch, shareToken, viewMode, selectedDate, rangeDays])
-
-  const handleCreateShareLink = async () => {
-    if (!apiFetch) return
-    setCreatingShare(true)
-    try {
-      const startD = viewMode === 'daily' ? selectedDate : shiftDateIso(selectedDate, -(rangeDays - 1))
-      const endD = selectedDate
-      const res = await apiFetch('/api/daily/share-links', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          share_type: viewMode,
-          start_date: startD,
-          end_date: endD,
-          expires_in_days: 30,
-        }),
-      })
-      if (res.ok) {
-        await fetchShareLinks()
-      }
-    } finally {
-      setCreatingShare(false)
-    }
-  }
-
-  const handleRevokeShareLink = async (token) => {
-    if (!apiFetch) return
-    const res = await apiFetch(`/api/share-links/${encodeURIComponent(token)}`, {
-      method: 'DELETE',
-    })
-    if (res.ok) {
-      await fetchShareLinks()
-    }
-  }
 
   const chartEpochs = useMemo(() => {
     if (!dailyData?.epochs) return []
@@ -328,10 +316,11 @@ export default function DailyAggregateView({
 
   const summary = dailyData?.summary || {}
   const agg = rangeData?.aggregate || {}
+  const shareStartDate = viewMode === 'daily' ? selectedDate : shiftDateIso(selectedDate, -(rangeDays - 1))
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {/* Top Toolbar */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+      {/* Compact Lifestyle Context & Date Bar */}
       <section
         className="card"
         style={{
@@ -339,118 +328,104 @@ export default function DailyAggregateView({
           flexWrap: 'wrap',
           justifyContent: 'space-between',
           alignItems: 'center',
-          gap: '1rem',
-          padding: '1rem 1.25rem',
+          gap: '0.85rem',
+          padding: '0.85rem 1.15rem',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {!shareToken && (
-            <>
-              <button
-                className={viewMode === 'daily' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => setViewMode('daily')}
-                style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}
-              >
-                24-Hour Daily View
-              </button>
-              <button
-                className={viewMode === 'range' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => setViewMode('range')}
-                style={{ padding: '0.45rem 0.9rem', fontSize: '0.85rem' }}
-              >
-                Multi-Day Trends
-              </button>
-            </>
-          )}
-          {shareToken && (
-            <span className="metric-pill" style={{ background: 'var(--surface-tint)' }}>
-              <span className="metric-pill-label">Shared Read-Only View</span>
-              <span className="metric-pill-value">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          {shareToken ? (
+            <span className="badge-pill" style={{ background: 'var(--mode-accent-soft)', color: 'var(--mode-accent)', borderColor: 'var(--mode-accent-border)' }}>
+              <span>
                 {viewMode === 'daily'
-                  ? dailyData?.date
-                  : `${rangeData?.start_date} → ${rangeData?.end_date}`}
+                  ? `Daily Timeline · ${dailyData?.date || selectedDate}`
+                  : `Multi-Day Trends · ${rangeData?.start_date} → ${rangeData?.end_date}`}
+              </span>
+            </span>
+          ) : (
+            <div>
+              <h2 style={{ margin: 0, fontSize: '0.96rem', textTransform: 'none', letterSpacing: '-0.01em', color: 'var(--text)' }}>
+                {viewMode === 'daily' ? `24-Hour Timeline — ${selectedDate}` : `${rangeDays}-Day Living Trends`}
+              </h2>
+              <span className="hint mono-num">
+                Display unit: {unit}
+                {viewMode === 'range' && rangeData?.start_date ? ` · ${rangeData.start_date} → ${rangeData.end_date}` : ''}
+              </span>
+            </div>
+          )}
+
+          {autoFetchingGarmin && (
+            <span
+              className="badge-pill"
+              style={{
+                background: 'var(--status-info-bg)',
+                color: 'var(--status-info)',
+                borderColor: 'var(--status-info-border)',
+              }}
+            >
+              <RefreshCw size={12} className="icon-spin" />
+              <span>
+                {autoFetchCount > 1
+                  ? `Syncing Garmin history (${autoFetchCount}d)…`
+                  : 'Syncing Garmin history…'}
               </span>
             </span>
           )}
         </div>
 
         {!shareToken && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
             {viewMode === 'range' && (
-              <div style={{ display: 'flex', gap: '0.35rem', marginRight: '0.5rem' }}>
+              <div className="filter-pills" style={{ marginRight: '0.25rem' }}>
                 {[7, 14, 30].map((d) => (
                   <button
                     key={d}
-                    className={rangeDays === d ? 'btn-primary' : 'btn-secondary'}
+                    type="button"
+                    className={`filter-pill${rangeDays === d ? ' filter-pill--active' : ''}`}
                     onClick={() => setRangeDays(d)}
-                    style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }}
                   >
                     {d}d
                   </button>
                 ))}
               </div>
             )}
+
             <button
-              className="btn-secondary"
+              type="button"
+              className="btn-icon"
               onClick={() => setSelectedDate((prev) => shiftDateIso(prev, -1))}
-              style={{ padding: '0.4rem 0.7rem' }}
               title="Previous Day"
+              aria-label="Previous Day"
             >
-              ◀
+              <ChevronLeft size={16} />
             </button>
+
             <input
               type="date"
+              className="ui-input mono-num"
               value={selectedDate}
               max={todayIso()}
               onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-              style={{
-                padding: '0.4rem 0.65rem',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius)',
-                background: 'var(--surface)',
-                color: 'var(--text)',
-                fontSize: '0.9rem',
-              }}
+              style={{ padding: '0.36rem 0.6rem', fontSize: '0.84rem' }}
             />
+
             <button
-              className="btn-secondary"
+              type="button"
+              className="btn-icon"
               onClick={() => setSelectedDate((prev) => shiftDateIso(prev, 1))}
               disabled={selectedDate >= todayIso()}
-              style={{ padding: '0.4rem 0.7rem' }}
               title="Next Day"
+              aria-label="Next Day"
             >
-              ▶
+              <ChevronRight size={16} />
             </button>
-            <button
-              className="btn-secondary"
-              onClick={() => {
-                setShowShareModal((s) => !s)
-                if (!showShareModal) fetchShareLinks()
-              }}
-              style={{ padding: '0.4rem 0.85rem', fontSize: '0.85rem' }}
-            >
-              🔗 Share
-            </button>
-            {autoFetchingGarmin && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  fontSize: '0.8rem',
-                  padding: '0.25rem 0.65rem',
-                  borderRadius: '1rem',
-                  background: 'rgba(59, 130, 246, 0.1)',
-                  color: '#2563eb',
-                  fontWeight: 500,
-                }}
-              >
-                <span className="spinner" style={{ width: '0.75rem', height: '0.75rem', borderWidth: '2px', display: 'inline-block' }} />
-                {autoFetchCount > 1
-                  ? `Syncing Garmin history (${autoFetchCount} days)...`
-                  : 'Syncing Garmin history...'}
-              </span>
-            )}
+
+            <SharePopover
+              apiFetch={apiFetch}
+              shareType={viewMode}
+              startDate={shareStartDate}
+              endDate={selectedDate}
+              label="Share"
+            />
           </div>
         )}
       </section>
@@ -458,24 +433,26 @@ export default function DailyAggregateView({
       {garminFetchWarning && !garminSessionExpired && !shareToken && (
         <div
           style={{
-            margin: '0.75rem 0',
-            padding: '0.65rem 1rem',
-            background: 'rgba(245, 158, 11, 0.1)',
-            border: '1px solid rgba(245, 158, 11, 0.35)',
+            padding: '0.7rem 1rem',
+            background: 'var(--status-warn-bg)',
+            border: '1px solid var(--status-warn-border)',
             borderRadius: 'var(--radius)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: '0.75rem',
-            fontSize: '0.85rem',
-            color: '#92400e',
+            fontSize: '0.84rem',
+            color: 'var(--status-warn)',
           }}
         >
-          <span>⚠️ {garminFetchWarning}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+            <AlertTriangle size={15} />
+            <span>{garminFetchWarning}</span>
+          </span>
           <button
             type="button"
             className="btn-secondary"
-            style={{ padding: '0.2rem 0.55rem', fontSize: '0.78rem', whiteSpace: 'nowrap' }}
+            style={{ padding: '0.2rem 0.55rem', fontSize: '0.76rem', whiteSpace: 'nowrap' }}
             onClick={() => setGarminFetchWarning(null)}
           >
             Dismiss
@@ -484,26 +461,16 @@ export default function DailyAggregateView({
       )}
 
       {garminSessionExpired && !shareToken && (
-        <div
-          style={{
-            margin: '0.75rem 0',
-            padding: '0.65rem 1rem',
-            background: 'rgba(239, 68, 68, 0.1)',
-            border: '1px solid rgba(239, 68, 68, 0.3)',
-            borderRadius: 'var(--radius)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            fontSize: '0.85rem',
-            color: '#b91c1c',
-          }}
-        >
-          <span>⚠️ Garmin Connect session expired. Reconnect in Settings to enable automatic historical syncing.</span>
+        <div className="error-banner">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+            <AlertTriangle size={15} />
+            <span>Garmin Connect session expired. Reconnect in Settings to resume automatic historical syncing.</span>
+          </span>
           {onOpenSettings && (
             <button
+              type="button"
               className="btn-secondary"
-              style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+              style={{ whiteSpace: 'nowrap' }}
               onClick={() => onOpenSettings('garmin')}
             >
               Reconnect Garmin
@@ -512,150 +479,67 @@ export default function DailyAggregateView({
         </div>
       )}
 
-      {/* Public Share Link Management Panel */}
-      {showShareModal && !shareToken && (
-        <section className="card" style={{ padding: '1rem 1.25rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1rem' }}>
-              Share {viewMode === 'daily' ? `Daily Summary (${selectedDate})` : `${rangeDays}-Day Aggregate Summary`}
-            </h3>
-            <button
-              className="btn-primary"
-              onClick={handleCreateShareLink}
-              disabled={creatingShare}
-              style={{ padding: '0.4rem 0.9rem', fontSize: '0.85rem' }}
-            >
-              {creatingShare ? 'Creating...' : '+ Create Share Link'}
-            </button>
-          </div>
-          {shareLinks.length === 0 ? (
-            <p className="hint" style={{ margin: 0 }}>
-              No active public share links for this view. Create one to share a read-only link.
-            </p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {shareLinks.map((lnk) => {
-                const shareUrl = `${window.location.origin}?share=${encodeURIComponent(lnk.token)}`
-                return (
-                  <div
-                    key={lnk.token}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '0.75rem',
-                      padding: '0.5rem 0.75rem',
-                      background: 'var(--surface-tint)',
-                      borderRadius: 'var(--radius)',
-                      fontSize: '0.85rem',
-                    }}
-                  >
-                    <code style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{shareUrl}</code>
-                    <div style={{ display: 'flex', gap: '0.4rem' }}>
-                      <button
-                        className="btn-secondary"
-                        onClick={() => navigator.clipboard?.writeText(shareUrl)}
-                        style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }}
-                      >
-                        Copy
-                      </button>
-                      <button
-                        className="btn-danger"
-                        onClick={() => handleRevokeShareLink(lnk.token)}
-                        style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }}
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
       {error && <div className="error-banner">{error}</div>}
       {loading && (
-        <section className="card" style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>
-          Computing epochal movement & glycemic correlation...
+        <section className="card">
+          <p className="empty" style={{ padding: '2rem' }}>
+            Computing 15-minute movement &amp; glycemic correlation…
+          </p>
         </section>
       )}
 
-      {/* ==================== 24-HOUR DAILY VIEW ==================== */}
+      {/* ==================== 24-HOUR DAILY TIMELINE ==================== */}
       {!loading && viewMode === 'daily' && dailyData && (
         <>
-          {/* Summary Metric Cards */}
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-              <h2 style={{ margin: 0, fontSize: '1.15rem' }}>
-                Daily Activity & Glycemic Summary — {dailyData.date}
-              </h2>
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Display Unit: <strong>{unit}</strong>
+          {/* Hero KPI Strip */}
+          <div className="kpi-strip">
+            <div className="kpi-card kpi-card--accent">
+              <span className="kpi-label">
+                <Footprints size={13} /> Total Steps
+              </span>
+              <span className="kpi-value">{(summary.total_steps ?? 0).toLocaleString()}</span>
+              <span className="kpi-sub">
+                {summary.active_minutes ?? 0} active min{summary.resting_hr != null ? ` · RHR ${Math.round(summary.resting_hr)} bpm` : ''}
               </span>
             </div>
-            <div className="metric-pills" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
-              <span className="metric-pill">
-                <span className="metric-pill-label">Total Steps</span>
-                <span className="metric-pill-value">{(summary.total_steps ?? 0).toLocaleString()}</span>
+
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <Activity size={13} /> Mean Glucose
               </span>
-              <span className="metric-pill">
-                <span className="metric-pill-label">Active Mins</span>
-                <span className="metric-pill-value">{summary.active_minutes ?? 0} m</span>
+              <span className="kpi-value">
+                {summary.avg_bg_mmol != null ? formatGlucose(summary.avg_bg_mmol, unit) : '—'}
               </span>
-              {summary.resting_hr != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Resting HR</span>
-                  <span className="metric-pill-value">{Math.round(summary.resting_hr)} bpm</span>
-                </span>
-              )}
-              {summary.tir_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Time in Range</span>
-                  <span className="metric-pill-value">{summary.tir_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              {summary.tbr_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Time Below Range</span>
-                  <span className="metric-pill-value">{summary.tbr_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              {summary.avg_bg_mmol != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Mean Glucose</span>
-                  <span className="metric-pill-value">{formatGlucose(summary.avg_bg_mmol, unit)}</span>
-                </span>
-              )}
-              {summary.bg_cv_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Glycemic CV</span>
-                  <span className="metric-pill-value">{summary.bg_cv_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              <span className="metric-pill">
-                <span className="metric-pill-label">Sustained Hypos (≥15m)</span>
-                <span className="metric-pill-value">{summary.hypos_count ?? 0}</span>
-              </span>
-              {usesInsulin && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Total Bolus</span>
-                  <span className="metric-pill-value">{(summary.bolus_total_units ?? 0).toFixed(1)} U</span>
-                </span>
-              )}
-              {summary.carb_total_grams > 0 && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Total Carbs</span>
-                  <span className="metric-pill-value">{Math.round(summary.carb_total_grams)} g</span>
-                </span>
-              )}
-              <span className="metric-pill">
-                <span className="metric-pill-label">Sensor Coverage</span>
-                <span className="metric-pill-value">{(summary.sensor_coverage_pct ?? 0).toFixed(1)}%</span>
+              <span className="kpi-sub">
+                {summary.bg_cv_pct != null ? `CV ${summary.bg_cv_pct.toFixed(1)}%` : `Coverage ${(summary.sensor_coverage_pct ?? 0).toFixed(0)}%`}
               </span>
             </div>
-          </section>
+
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <ShieldCheck size={13} /> Time in Range
+              </span>
+              <span className="kpi-value" style={{ color: 'var(--status-ok)' }}>
+                {summary.tir_pct != null ? `${summary.tir_pct.toFixed(1)}%` : '—'}
+              </span>
+              <span className="kpi-sub">
+                Below: {summary.tbr_pct != null ? `${summary.tbr_pct.toFixed(1)}%` : '—'} · Hypos (≥15m): {summary.hypos_count ?? 0}
+              </span>
+            </div>
+
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <Clock size={13} /> {usesInsulin ? 'Insulin & Sensor' : 'Sensor Coverage'}
+              </span>
+              <span className="kpi-value">
+                {usesInsulin ? `${(summary.bolus_total_units ?? 0).toFixed(1)} U` : `${(summary.sensor_coverage_pct ?? 0).toFixed(0)}%`}
+              </span>
+              <span className="kpi-sub">
+                {summary.carb_total_grams > 0 ? `${Math.round(summary.carb_total_grams)}g carbs · ` : ''}
+                Sensor {(summary.sensor_coverage_pct ?? 0).toFixed(0)}%
+              </span>
+            </div>
+          </div>
 
           {/* Sensor Gaps Banner (>15m) */}
           {dailyData.sensor_gaps?.length > 0 && (
@@ -663,14 +547,14 @@ export default function DailyAggregateView({
               className="card"
               style={{
                 padding: '0.8rem 1.15rem',
-                borderLeft: '4px solid #64748b',
+                borderLeft: '4px solid var(--text-muted)',
                 background: 'var(--surface-tint)',
               }}
             >
-              <strong style={{ fontSize: '0.9rem' }}>
+              <strong style={{ fontSize: '0.86rem', color: 'var(--text)' }}>
                 CGM Sensor Gaps Detected ({dailyData.sensor_gaps.length} gap{dailyData.sensor_gaps.length > 1 ? 's' : ''} &gt;15 min):
               </strong>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginLeft: '0.5rem' }}>
+              <span style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginLeft: '0.45rem' }}>
                 {dailyData.sensor_gaps
                   .map((g) => `${g.start_utc.slice(11, 16)}–${g.end_utc.slice(11, 16)} UTC (${g.duration_mins}m)`)
                   .join(', ')}{' '}
@@ -680,34 +564,42 @@ export default function DailyAggregateView({
           )}
 
           {/* 15-Minute Epoch & Glucose Correlation Chart */}
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1rem' }}>
+          <section className="card">
+            <h2>
               15-Minute Activity Epochs vs. Continuous Glucose ({unit}) {usesInsulin ? '& Active Insulin (IOB)' : ''}
-            </h3>
+            </h2>
             {chartEpochs.length === 0 && (!dailyData.cgm_series || dailyData.cgm_series.length === 0) ? (
-              <p className="empty" style={{ margin: '1.5rem 0' }}>
-                No 15-minute Garmin epochs or CGM telemetry recorded for {dailyData.date}. Sync Garmin or import CGM data to populate this timeline.
+              <p className="empty" style={{ padding: '2rem 1rem' }}>
+                No 15-minute Garmin epochs or CGM telemetry recorded for {dailyData.date}. Use <strong>Sync</strong> or <strong>Import CGM CSV</strong> to populate this timeline.
               </p>
             ) : (
               <div style={{ width: '100%', height: 340 }}>
                 <ResponsiveContainer>
                   <ComposedChart data={chartEpochs} margin={{ top: 10, right: 20, bottom: 10, left: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                    <XAxis dataKey="local_time" tick={{ fontSize: 11 }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                    <XAxis dataKey="local_time" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
                     <YAxis
                       yAxisId="bg"
                       orientation="left"
                       domain={['auto', 'auto']}
-                      tick={{ fontSize: 11 }}
-                      label={{ value: `BG (${unit})`, angle: -90, position: 'insideLeft', fontSize: 11 }}
+                      tick={{ fontSize: 11, fill: chartTheme.axis }}
+                      stroke={chartTheme.grid}
+                      label={{ value: `BG (${unit})`, angle: -90, position: 'insideLeft', fontSize: 11, fill: chartTheme.axis }}
                     />
                     <YAxis
                       yAxisId="steps"
                       orientation="right"
-                      tick={{ fontSize: 11 }}
-                      label={{ value: 'Steps / 15m', angle: 90, position: 'insideRight', fontSize: 11 }}
+                      tick={{ fontSize: 11, fill: chartTheme.axis }}
+                      stroke={chartTheme.grid}
+                      label={{ value: 'Steps / 15m', angle: 90, position: 'insideRight', fontSize: 11, fill: chartTheme.axis }}
                     />
                     <Tooltip
+                      contentStyle={{
+                        backgroundColor: chartTheme.tooltipBg,
+                        borderColor: chartTheme.tooltipBorder,
+                        color: chartTheme.tooltipText,
+                        borderRadius: 10,
+                      }}
                       formatter={(val, name, props) => {
                         if (name === 'Avg BG') return [`${val} ${unit}`, name]
                         if (name === 'Steps (15m)') {
@@ -723,19 +615,14 @@ export default function DailyAggregateView({
                         yAxisId="bg"
                         y1={targetLowDisplay}
                         y2={targetHighDisplay}
-                        fill="#10b981"
-                        fillOpacity={0.08}
+                        fill={chartTheme.tirFill}
+                        fillOpacity={1}
                       />
                     )}
                     {hypoDisplay != null && (
-                      <ReferenceLine
-                        yAxisId="bg"
-                        y={hypoDisplay}
-                        stroke="#ef4444"
-                        strokeDasharray="4 4"
-                      />
+                      <ReferenceLine yAxisId="bg" y={hypoDisplay} stroke="#ef4444" strokeDasharray="4 4" />
                     )}
-                    <Bar yAxisId="steps" dataKey="steps" name="Steps (15m)" opacity={0.45}>
+                    <Bar yAxisId="steps" dataKey="steps" name="Steps (15m)" opacity={0.55}>
                       {chartEpochs.map((entry, idx) => (
                         <Cell key={`cell-${idx}`} fill={entry.fill} />
                       ))}
@@ -745,7 +632,7 @@ export default function DailyAggregateView({
                       type="monotone"
                       dataKey="bg_display"
                       name="Avg BG"
-                      stroke="#2563eb"
+                      stroke="#3b82f6"
                       strokeWidth={2.5}
                       dot={{ r: 2 }}
                       connectNulls={false}
@@ -757,7 +644,7 @@ export default function DailyAggregateView({
                         dataKey="iob_units"
                         name="IOB"
                         stroke="#f59e0b"
-                        strokeWidth={1.5}
+                        strokeWidth={1.6}
                         strokeDasharray="3 3"
                         dot={false}
                       />
@@ -769,28 +656,26 @@ export default function DailyAggregateView({
           </section>
 
           {/* Activity Category Glycemic Breakdown Table */}
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1rem' }}>
-              Glycemic Response by Activity Category (with 1–2h Post-Activity Lag)
-            </h3>
+          <section className="card">
+            <h2>Glycemic Response by Activity Category (with 1–2h Post-Activity Lag)</h2>
             {dailyData.activity_category_breakdown?.length > 0 ? (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+              <div className="trend-table-wrap">
+                <table className="trend-table">
                   <thead>
-                    <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left' }}>
-                      <th style={{ padding: '0.5rem' }}>Category</th>
-                      <th style={{ padding: '0.5rem' }}>Duration</th>
-                      <th style={{ padding: '0.5rem' }}>Steps</th>
-                      <th style={{ padding: '0.5rem' }}>Mean BG ({unit})</th>
-                      <th style={{ padding: '0.5rem' }}>1h Post-Activity Δ</th>
-                      <th style={{ padding: '0.5rem' }}>Time in Range</th>
-                      <th style={{ padding: '0.5rem' }}>Hypos (During / 2h Post)</th>
+                    <tr>
+                      <th>Category</th>
+                      <th>Duration</th>
+                      <th>Steps</th>
+                      <th>Mean BG ({unit})</th>
+                      <th>1h Post-Activity Δ</th>
+                      <th>Time in Range</th>
+                      <th>Hypos (During / 2h Post)</th>
                     </tr>
                   </thead>
                   <tbody>
                     {dailyData.activity_category_breakdown.map((row) => (
-                      <tr key={row.category} style={{ borderBottom: '1px solid var(--border-muted)' }}>
-                        <td style={{ padding: '0.5rem', fontWeight: 600 }}>
+                      <tr key={row.category}>
+                        <td style={{ fontWeight: 600 }}>
                           <span
                             style={{
                               display: 'inline-block',
@@ -803,20 +688,20 @@ export default function DailyAggregateView({
                           />
                           {CATEGORY_LABELS[row.category] || row.category}
                         </td>
-                        <td style={{ padding: '0.5rem' }}>{row.duration_mins} min</td>
-                        <td style={{ padding: '0.5rem' }}>{(row.steps ?? 0).toLocaleString()}</td>
-                        <td style={{ padding: '0.5rem' }}>
+                        <td className="mono-num">{row.duration_mins} min</td>
+                        <td className="mono-num">{(row.steps ?? 0).toLocaleString()}</td>
+                        <td className="mono-num">
                           {row.avg_bg_mmol != null ? formatGlucose(row.avg_bg_mmol, unit) : '—'}
                         </td>
-                        <td style={{ padding: '0.5rem' }}>
+                        <td className="mono-num">
                           {row.mean_bg_change_1h_post_mmol != null
                             ? formatGlucoseDelta(row.mean_bg_change_1h_post_mmol, unit)
                             : '—'}
                         </td>
-                        <td style={{ padding: '0.5rem' }}>
+                        <td className="mono-num">
                           {row.tir_pct != null ? `${row.tir_pct.toFixed(1)}%` : '—'}
                         </td>
-                        <td style={{ padding: '0.5rem' }}>{row.hypo_events_during_or_2h_post ?? 0}</td>
+                        <td className="mono-num">{row.hypo_events_during_or_2h_post ?? 0}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -829,12 +714,10 @@ export default function DailyAggregateView({
             )}
           </section>
 
-          {/* Closed-Loop Automation Events (Hidden for MDI / Non-Insulin Regimens) */}
+          {/* Closed-Loop Automation Events */}
           {isClosedLoop && dailyData.therapy_events?.pump_states?.length > 0 && (
-            <section className="card" style={{ padding: '1rem 1.25rem' }}>
-              <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1rem' }}>
-                Automated Pump / SmartGuard / Control-IQ Events
-              </h3>
+            <section className="card">
+              <h2>Automated Pump / SmartGuard / Control-IQ Events</h2>
               <div className="metric-pills">
                 {dailyData.therapy_events.pump_states.map((ps, idx) => (
                   <span key={idx} className="metric-pill">
@@ -846,29 +729,39 @@ export default function DailyAggregateView({
             </section>
           )}
 
-          {/* Paired Back-to-Back Sessions Callout (<= 60 min) */}
+          {/* Paired Back-to-Back Sessions Callout */}
           {dailyData.paired_sessions?.length > 0 && (
-            <section className="card" style={{ padding: '1rem 1.25rem', borderLeft: '4px solid #7c3aed', background: '#faf5ff' }}>
-              <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '0.98rem', color: '#5b21b6' }}>
-                🔗 Paired Exercise Sequence Detected
-              </h3>
+            <section
+              className="card"
+              style={{
+                borderLeft: '4px solid var(--status-purple)',
+                background: 'var(--status-purple-bg)',
+                borderColor: 'var(--status-purple-border)',
+              }}
+            >
+              <h2 style={{ color: 'var(--status-purple)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Link2 size={14} />
+                <span>Paired Exercise Sequence Detected</span>
+              </h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
                 {dailyData.paired_sessions.map((pair, idx) => (
-                  <div key={idx} style={{ fontSize: '0.86rem', color: '#3b0764' }}>
+                  <div key={idx} style={{ fontSize: '0.86rem', color: 'var(--text)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.2rem' }}>
-                      <strong style={{ background: '#ede9fe', padding: '0.15rem 0.5rem', borderRadius: '999px' }}>
+                      <span className="badge-pill badge-modality-resistance">
                         {formatOrderPatternLabel(pair.order_pattern)}
-                      </strong>
+                      </span>
                       <span>
                         {pair.first_name} → {pair.second_name} ({pair.gap_minutes} min gap)
                       </span>
                       {pair.combined_bg_delta_mmol != null && (
-                        <span style={{ fontWeight: 600 }}>
+                        <strong className="mono-num">
                           Combined BG Δ: {formatGlucoseDelta(pair.combined_bg_delta_mmol, unit)}
-                        </span>
+                        </strong>
                       )}
                     </div>
-                    <p style={{ margin: 0, fontSize: '0.82rem', color: '#4c1d95' }}>{pair.clinical_note}</p>
+                    <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      {pair.clinical_note}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -877,13 +770,11 @@ export default function DailyAggregateView({
 
           {/* Linked Recorded Activities */}
           {dailyData.linked_walks?.length > 0 && (
-            <section className="card" style={{ padding: '1rem 1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                  Linked Activities ({dailyData.linked_walks.length})
-                </h3>
-                <span className="hint" style={{ fontSize: '0.8rem' }}>
-                  ✓ Steps deduplicated with 15-min Garmin wellness epochs
+            <section className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <h2 style={{ margin: 0 }}>Linked Activities ({dailyData.linked_walks.length})</h2>
+                <span className="hint" style={{ margin: 0 }}>
+                  Steps deduplicated with 15-min Garmin wellness epochs
                 </span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
@@ -897,39 +788,42 @@ export default function DailyAggregateView({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        padding: '0.6rem 0.85rem',
+                        padding: '0.65rem 0.9rem',
                         background: 'var(--surface-tint)',
+                        border: '1px solid var(--border)',
                         borderRadius: 'var(--radius)',
-                        gap: '0.5rem',
+                        gap: '0.6rem',
                         flexWrap: 'wrap',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '0.76rem', fontWeight: 600, padding: '0.12rem 0.45rem', borderRadius: '999px', background: '#f1f5f9', border: '1px solid #cbd5e1' }}>
-                          {sMeta.icon} {sMeta.label}
+                        <span className="badge-pill">
+                          <SportIcon sportType={w.sport_type} size={13} />
+                          <span>{sMeta.label}</span>
                         </span>
-                        <span style={{ fontSize: '0.72rem', fontWeight: 600, padding: '0.12rem 0.45rem', borderRadius: '999px', background: mMeta.bg, color: mMeta.color, border: `1px solid ${mMeta.border}` }}>
+                        <span className={`badge-pill ${mMeta.badgeClass}`}>
                           {mMeta.shortLabel}
                         </span>
-                        <strong>{w.name || 'Recorded Activity'}</strong>
+                        <strong style={{ color: 'var(--text)' }}>{w.name || 'Recorded Activity'}</strong>
                         {w.distance_km != null && Number(w.distance_km) > 0.05 && (
-                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                          <span className="mono-num" style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>
                             {Number(w.distance_km).toFixed(2)} km
                           </span>
                         )}
                         {w.tir_pct != null && (
-                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                            TIR: {Number(w.tir_pct).toFixed(0)}%
+                          <span className="mono-num" style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>
+                            TIR {Number(w.tir_pct).toFixed(0)}%
                           </span>
                         )}
                       </div>
                       {onSelectWalk && !shareToken && (
                         <button
+                          type="button"
                           className="btn-secondary"
                           onClick={() => onSelectWalk(w.id)}
-                          style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
                         >
-                          Inspect Activity →
+                          <span>Inspect Activity</span>
+                          <ArrowUpRight size={14} />
                         </button>
                       )}
                     </div>
@@ -941,96 +835,98 @@ export default function DailyAggregateView({
         </>
       )}
 
-      {/* ==================== MULTI-DAY RANGE VIEW ==================== */}
+      {/* ==================== MULTI-DAY TRENDS VIEW ==================== */}
       {!loading && viewMode === 'range' && rangeData && (
         <>
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <h2 style={{ margin: '0 0 0.75rem 0', fontSize: '1.15rem' }}>
-              {rangeData.days_count}-Day Aggregate Correlation ({rangeData.start_date} → {rangeData.end_date})
-            </h2>
-            <div className="metric-pills" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
-              <span className="metric-pill">
-                <span className="metric-pill-label">Total Steps</span>
-                <span className="metric-pill-value">{(agg.total_steps ?? 0).toLocaleString()}</span>
+          <div className="kpi-strip">
+            <div className="kpi-card kpi-card--accent">
+              <span className="kpi-label">
+                <Footprints size={13} /> Avg Daily Steps
               </span>
-              <span className="metric-pill">
-                <span className="metric-pill-label">Avg Daily Steps</span>
-                <span className="metric-pill-value">{(agg.avg_daily_steps ?? 0).toLocaleString()}</span>
-              </span>
-              {agg.tir_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Overall TIR</span>
-                  <span className="metric-pill-value">{agg.tir_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              {agg.active_days_tir_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Active Days TIR</span>
-                  <span className="metric-pill-value">{agg.active_days_tir_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              {agg.sedentary_days_tir_pct != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Sedentary Days TIR</span>
-                  <span className="metric-pill-value">{agg.sedentary_days_tir_pct.toFixed(1)}%</span>
-                </span>
-              )}
-              {agg.avg_bg_mmol != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">Mean Glucose</span>
-                  <span className="metric-pill-value">{formatGlucose(agg.avg_bg_mmol, unit)}</span>
-                </span>
-              )}
-              {agg.bg_drop_per_1000_steps_mmol != null && (
-                <span className="metric-pill">
-                  <span className="metric-pill-label">BG Δ / 1,000 Active Steps</span>
-                  <span className="metric-pill-value">
-                    {formatGlucoseDelta(agg.bg_drop_per_1000_steps_mmol, unit)}
-                  </span>
-                </span>
-              )}
+              <span className="kpi-value">{(agg.avg_daily_steps ?? 0).toLocaleString()}</span>
+              <span className="kpi-sub">Total {(agg.total_steps ?? 0).toLocaleString()} steps</span>
             </div>
-          </section>
 
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <h3 style={{ margin: '0 0 0.5rem 0', fontSize: '1rem' }}>
-              Daily Steps vs. Time in Range (%)
-            </h3>
-            <div style={{ width: '100%', height: 280 }}>
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <ShieldCheck size={13} /> Overall TiR
+              </span>
+              <span className="kpi-value" style={{ color: 'var(--status-ok)' }}>
+                {agg.tir_pct != null ? `${agg.tir_pct.toFixed(1)}%` : '—'}
+              </span>
+              <span className="kpi-sub">
+                Active {agg.active_days_tir_pct != null ? `${agg.active_days_tir_pct.toFixed(0)}%` : '—'} vs Sedentary{' '}
+                {agg.sedentary_days_tir_pct != null ? `${agg.sedentary_days_tir_pct.toFixed(0)}%` : '—'}
+              </span>
+            </div>
+
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <Activity size={13} /> Mean Glucose
+              </span>
+              <span className="kpi-value">
+                {agg.avg_bg_mmol != null ? formatGlucose(agg.avg_bg_mmol, unit) : '—'}
+              </span>
+              <span className="kpi-sub">{rangeData.days_count}-day window average</span>
+            </div>
+
+            <div className="kpi-card">
+              <span className="kpi-label">
+                <Activity size={13} /> BG Δ / 1k Steps
+              </span>
+              <span className="kpi-value">
+                {agg.bg_drop_per_1000_steps_mmol != null
+                  ? formatGlucoseDelta(agg.bg_drop_per_1000_steps_mmol, unit)
+                  : '—'}
+              </span>
+              <span className="kpi-sub">Active step glycemic sensitivity</span>
+            </div>
+          </div>
+
+          <section className="card">
+            <h2>Daily Steps vs. Time in Range (%)</h2>
+            <div style={{ width: '100%', height: 290 }}>
               <ResponsiveContainer>
                 <ComposedChart data={rangeChartDays} margin={{ top: 10, right: 20, bottom: 10, left: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis yAxisId="tir" orientation="left" domain={[0, 100]} tick={{ fontSize: 11 }} />
-                  <YAxis yAxisId="steps" orientation="right" tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Bar yAxisId="steps" dataKey="total_steps" name="Daily Steps" fill="#10b981" opacity={0.45} />
-                  <Line yAxisId="tir" type="monotone" dataKey="tir_pct" name="Time in Range (%)" stroke="#2563eb" strokeWidth={2.5} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
+                  <YAxis yAxisId="tir" orientation="left" domain={[0, 100]} tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
+                  <YAxis yAxisId="steps" orientation="right" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: chartTheme.tooltipBg,
+                      borderColor: chartTheme.tooltipBorder,
+                      color: chartTheme.tooltipText,
+                      borderRadius: 10,
+                    }}
+                  />
+                  <Bar yAxisId="steps" dataKey="total_steps" name="Daily Steps" fill="#10b981" opacity={0.5} />
+                  <Line yAxisId="tir" type="monotone" dataKey="tir_pct" name="Time in Range (%)" stroke="#6366f1" strokeWidth={2.5} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
           </section>
 
-          <section className="card" style={{ padding: '1rem 1.25rem' }}>
-            <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1rem' }}>Daily Breakdown</h3>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <section className="card">
+            <h2>Daily Breakdown</h2>
+            <div className="trend-table-wrap">
+              <table className="trend-table">
                 <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left' }}>
-                    <th style={{ padding: '0.5rem' }}>Date</th>
-                    <th style={{ padding: '0.5rem' }}>Steps</th>
-                    <th style={{ padding: '0.5rem' }}>Active Mins</th>
-                    <th style={{ padding: '0.5rem' }}>Mean BG ({unit})</th>
-                    <th style={{ padding: '0.5rem' }}>TIR (%)</th>
-                    <th style={{ padding: '0.5rem' }}>Hypos</th>
-                    <th style={{ padding: '0.5rem' }}>Activities</th>
+                  <tr>
+                    <th>Date</th>
+                    <th>Steps</th>
+                    <th>Active Mins</th>
+                    <th>Mean BG ({unit})</th>
+                    <th>TIR (%)</th>
+                    <th>Hypos</th>
+                    <th>Activities</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rangeData.days?.map((d) => (
                     <tr
                       key={d.date}
-                      style={{ borderBottom: '1px solid var(--border-muted)', cursor: shareToken ? 'default' : 'pointer' }}
+                      style={{ cursor: shareToken ? 'default' : 'pointer' }}
                       onClick={() => {
                         if (!shareToken) {
                           setSelectedDate(d.date)
@@ -1038,17 +934,17 @@ export default function DailyAggregateView({
                         }
                       }}
                     >
-                      <td style={{ padding: '0.5rem', fontWeight: 600 }}>{d.date}</td>
-                      <td style={{ padding: '0.5rem' }}>{(d.total_steps ?? 0).toLocaleString()}</td>
-                      <td style={{ padding: '0.5rem' }}>{d.active_minutes ?? 0} m</td>
-                      <td style={{ padding: '0.5rem' }}>
+                      <td className="mono-num" style={{ fontWeight: 600 }}>{d.date}</td>
+                      <td className="mono-num">{(d.total_steps ?? 0).toLocaleString()}</td>
+                      <td className="mono-num">{d.active_minutes ?? 0} m</td>
+                      <td className="mono-num">
                         {d.avg_bg_mmol != null ? formatGlucose(d.avg_bg_mmol, unit) : '—'}
                       </td>
-                      <td style={{ padding: '0.5rem' }}>
+                      <td className="mono-num">
                         {d.tir_pct != null ? `${d.tir_pct.toFixed(1)}%` : '—'}
                       </td>
-                      <td style={{ padding: '0.5rem' }}>{d.hypos_count ?? 0}</td>
-                      <td style={{ padding: '0.5rem' }}>{d.linked_walks_count ?? 0}</td>
+                      <td className="mono-num">{d.hypos_count ?? 0}</td>
+                      <td className="mono-num">{d.linked_walks_count ?? 0}</td>
                     </tr>
                   ))}
                 </tbody>

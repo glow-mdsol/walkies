@@ -1,54 +1,58 @@
 /**
- * Canonical multi-sport activity labels, icons, modality metadata,
+ * Canonical multi-sport activity labels, icon keys, modality metadata,
  * and sport-appropriate telemetry formatters.
  */
 
 export const SPORT_META = {
-  walking: { label: 'Walking', icon: '🚶', cadenceUnit: 'spm' },
-  hiking: { label: 'Hiking', icon: '🥾', cadenceUnit: 'spm' },
-  running: { label: 'Running', icon: '🏃', cadenceUnit: 'spm' },
-  cycling: { label: 'Cycling', icon: '🚴', cadenceUnit: 'rpm' },
-  strength_training: { label: 'Strength', icon: '🏋️', cadenceUnit: null },
-  hiit: { label: 'HIIT', icon: '⚡', cadenceUnit: null },
-  swimming: { label: 'Swimming', icon: '🏊', cadenceUnit: null },
-  rowing: { label: 'Rowing', icon: '🚣', cadenceUnit: 'spm' },
-  yoga: { label: 'Yoga / Mobility', icon: '🧘', cadenceUnit: null },
-  cardio: { label: 'Cardio', icon: '❤️', cadenceUnit: null },
-  winter_sports: { label: 'Winter Sports', icon: '⛷️', cadenceUnit: null },
-  other: { label: 'Other Activity', icon: '🏅', cadenceUnit: null },
+  walking: { label: 'Walking', icon: 'footprints', cadenceUnit: 'spm' },
+  hiking: { label: 'Hiking', icon: 'mountain', cadenceUnit: 'spm' },
+  running: { label: 'Running', icon: 'footprints', cadenceUnit: 'spm' },
+  cycling: { label: 'Cycling', icon: 'bike', cadenceUnit: 'rpm' },
+  strength_training: { label: 'Strength', icon: 'dumbbell', cadenceUnit: null },
+  hiit: { label: 'HIIT', icon: 'zap', cadenceUnit: null },
+  swimming: { label: 'Swimming', icon: 'waves', cadenceUnit: null },
+  rowing: { label: 'Rowing', icon: 'waves', cadenceUnit: 'spm' },
+  yoga: { label: 'Yoga / Mobility', icon: 'sparkles', cadenceUnit: null },
+  cardio: { label: 'Cardio', icon: 'heart-pulse', cadenceUnit: null },
+  winter_sports: { label: 'Winter Sports', icon: 'snowflake', cadenceUnit: null },
+  other: { label: 'Other Activity', icon: 'activity', cadenceUnit: null },
 }
 
 export const MODALITY_META = {
   aerobic: {
     label: 'Aerobic',
     shortLabel: 'Aerobic',
-    color: '#2563eb',
-    bg: '#eff6ff',
-    border: '#bfdbfe',
+    color: 'var(--status-info)',
+    bg: 'var(--status-info-bg)',
+    border: 'var(--status-info-border)',
+    badgeClass: 'badge-modality-aerobic',
     description: 'Continuous endurance effort; typically drives the largest acute glucose decline.',
   },
   interval: {
     label: 'Interval / HIIT',
     shortLabel: 'Interval',
-    color: '#d97706',
-    bg: '#fffbeb',
-    border: '#fde68a',
+    color: 'var(--status-warn)',
+    bg: 'var(--status-warn-bg)',
+    border: 'var(--status-warn-border)',
+    badgeClass: 'badge-modality-interval',
     description: 'Intermittent high-intensity bursts; intermediate acute drop with potential brief rises.',
   },
   resistance: {
     label: 'Resistance / Strength',
     shortLabel: 'Resistance',
-    color: '#7c3aed',
-    bg: '#f5f3ff',
-    border: '#ddd6fe',
+    color: 'var(--status-purple)',
+    bg: 'var(--status-purple-bg)',
+    border: 'var(--status-purple-border)',
+    badgeClass: 'badge-modality-resistance',
     description: 'Strength/anaerobic load; smallest acute drop or mild rise with delayed sensitivity.',
   },
   mixed: {
     label: 'Mixed / Other',
     shortLabel: 'Mixed',
-    color: '#475569',
-    bg: '#f1f5f9',
-    border: '#cbd5e1',
+    color: 'var(--text-secondary)',
+    bg: 'var(--surface-tint)',
+    border: 'var(--border-strong)',
+    badgeClass: 'badge-modality-mixed',
     description: 'Blended or unclassified activity modality.',
   },
 }
@@ -65,7 +69,7 @@ export function getSportMeta(sportType) {
   const key = String(sportType || 'walking').toLowerCase()
   return SPORT_META[key] || {
     label: key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-    icon: '🏅',
+    icon: 'activity',
     cadenceUnit: null,
   }
 }

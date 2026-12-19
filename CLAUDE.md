@@ -65,12 +65,13 @@ walkies/
 │   │           └── {walk_id}/ # UUID-named walk directory (contains .fit, .csv, .gpx, meta.json)
 │   └── tests/                 # Pytest test suite
 └── frontend/
-    ├── package.json           # React 19, Vite, Leaflet, Recharts
+    ├── package.json           # React 19, Vite, Leaflet, Recharts, lucide-react
     ├── vite.config.js         # dev proxy: /api → http://localhost:8000
     └── src/
-        ├── App.jsx            # Main app shell, navigation, Google OAuth state
-        ├── utils/             # glucoseUnits.js (mmol/L <-> mg/dL conversion & formatting)
-        └── components/        # UI components (WalkAnalysisView, DailyAggregateView, GarminSyncModal, CarelinkSyncModal, DexcomSyncModal, UserSettings, SystemLogsSection, etc.)
+        ├── App.jsx            # Dual-Mode sticky app shell (Exercise | Lifestyle switcher), Google OAuth & public share routing
+        ├── context/           # ThemeContext (Light/Dark + useChartTheme), ToastContext, ConfirmContext
+        ├── utils/             # glucoseUnits.js, activityTypes.js
+        └── components/        # WalkList, WalkAnalysisView, RouteCompare, DailyAggregateView, SyncDrawer, ImportDrawer, SharePopover, LandingPage, SportIcon, UserSettings, SystemLogsSection, etc.
 ```
 
 ### Key API Routes

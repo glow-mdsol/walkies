@@ -30,6 +30,16 @@ import {
   formatGlucoseSlope,
 } from '../utils/glucoseUnits'
 import {
+  AlertTriangle,
+  ArrowLeft,
+  HeartPulse,
+  Home,
+  Info,
+  Link2,
+  Pencil,
+  Star,
+} from 'lucide-react'
+import {
   MODALITY_OPTIONS,
   formatCadence,
   formatOrderPatternLabel,
@@ -38,6 +48,10 @@ import {
   getModalityMeta,
   getSportMeta,
 } from '../utils/activityTypes'
+import SportIcon from './SportIcon'
+import SharePopover from './SharePopover'
+import { useChartTheme } from '../context/ThemeContext'
+import { useToast } from '../context/ToastContext'
 
 function buildIobFn(profile) {
   const onset_s = profile.onsetMins * 60
@@ -425,7 +439,17 @@ function loadAnalyticsPrefs() {
   }
 }
 
-export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, shareToken, onRenamed }) {
+export default function WalkAnalysisView({
+  walkId,
+  insulinProfile,
+  apiFetch,
+  shareToken,
+  onRenamed,
+  onBack,
+  backLabel = 'Back to Activities',
+}) {
+  const chartTheme = useChartTheme()
+  const toast = useToast()
   const initialPrefs = useMemo(() => loadAnalyticsPrefs(), [])
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
@@ -437,28 +461,11 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   const [analysisTab, setAnalysisTab] = useState('general')
   const [insulinModelMode, setInsulinModelMode] = useState(initialPrefs.insulinModelMode)
   const [showInsulinModelModal, setShowInsulinModelModal] = useState(false)
-  const [shareLinks, setShareLinks] = useState([])
-  const [shareBusy, setShareBusy] = useState(false)
-  const [shareMessage, setShareMessage] = useState(null)
   const [isEditingName, setIsEditingName] = useState(false)
   const [editedName, setEditedName] = useState('')
   const [rating, setRating] = useState(3)
   const [updatingModality, setUpdatingModality] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
-
-  const loadShareLinks = useCallback(() => {
-    if (!walkId || shareToken || !apiFetch) return
-    apiFetch(`/api/activities/${encodeURIComponent(walkId)}/share-links`)
-      .then(async (res) => {
-        if (!res.ok) {
-          const payload = await res.json().catch(() => ({}))
-          throw new Error(payload.detail || 'Failed to load share links')
-        }
-        return res.json()
-      })
-      .then((payload) => setShareLinks(payload.links || []))
-      .catch(() => setShareLinks([]))
-  }, [walkId, shareToken, apiFetch])
 
   useEffect(() => {
     if (!walkId && !shareToken) return
@@ -481,10 +488,6 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       .catch((err) => setError(err.message || 'Failed to load activity analysis'))
       .finally(() => setLoading(false))
   }, [walkId, shareToken, apiFetch, reloadNonce])
-
-  useEffect(() => {
-    loadShareLinks()
-  }, [loadShareLinks])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -544,9 +547,10 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       const resData = await res.json()
       setData(prev => prev ? { ...prev, name: resData.name } : prev)
       setIsEditingName(false)
+      toast.success('Activity renamed', resData.name)
       if (onRenamed) onRenamed()
     } catch (err) {
-      alert(err.message || 'Failed to rename walk')
+      toast.error('Rename failed', err.message || 'Failed to rename activity')
     }
   }
 
@@ -572,7 +576,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
       setData(prev => prev ? { ...prev, rating: newRating } : prev)
       if (onRenamed) onRenamed()
     } catch (err) {
-      alert(err.message || 'Failed to update rating')
+      toast.error('Rating update failed', err.message || 'Failed to update rating')
     }
   }
 
@@ -590,9 +594,10 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
         throw new Error(errPayload.detail || 'Failed to update modality')
       }
       setReloadNonce((n) => n + 1)
+      toast.success('Modality updated', nextModality === 'auto' ? 'Reverted to auto-detected modality.' : `Reclassified as ${getModalityMeta(nextModality).label}.`)
       if (onRenamed) onRenamed()
     } catch (err) {
-      alert(err.message || 'Failed to update modality')
+      toast.error('Modality update failed', err.message || 'Failed to update modality')
     } finally {
       setUpdatingModality(false)
     }
@@ -1058,142 +1063,85 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
   const durStr = metrics.duration_h != null ? `${fmt(metrics.duration_h, 1)} h` : null
   const subtitleParts = [data.date, distStr, durStr, isIndoor ? 'Indoor / Non-GPS' : null].filter(Boolean)
 
-  const createShareLink = async () => {
-    if (!walkId) return
-    setShareBusy(true)
-    setShareMessage(null)
-    try {
-      const res = await apiFetch(`/api/walks/${encodeURIComponent(walkId)}/share-links`, { method: 'POST' })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Failed to create share link')
-      const absolute = `${window.location.origin}/?share=${payload.token}`
-      if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(absolute)
-        setShareMessage('Share link created and copied to clipboard.')
-      } else {
-        setShareMessage(`Share link created: ${absolute}`)
-      }
-      loadShareLinks()
-    } catch (err) {
-      setShareMessage(err.message || 'Failed to create share link')
-    } finally {
-      setShareBusy(false)
-    }
-  }
-
-  const revokeShareLink = async (token) => {
-    if (!token) return
-    setShareBusy(true)
-    setShareMessage(null)
-    try {
-      const res = await apiFetch(`/api/share-links/${encodeURIComponent(token)}`, { method: 'DELETE' })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Failed to revoke share link')
-      setShareMessage('Share link revoked.')
-      loadShareLinks()
-    } catch (err) {
-      setShareMessage(err.message || 'Failed to revoke share link')
-    } finally {
-      setShareBusy(false)
-    }
-  }
-
-  const copyShareLink = async (token) => {
-    const absolute = `${window.location.origin}/?share=${token}`
-    try {
-      if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(absolute)
-        setShareMessage('Share link copied to clipboard.')
-      } else {
-        setShareMessage(absolute)
-      }
-    } catch {
-      setShareMessage(absolute)
-    }
-  }
-
   return (
     <section className="analysis-view">
       <section className="card analysis-header-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+          {onBack && !shareToken ? (
+            <button type="button" className="btn-back" onClick={onBack}>
+              <ArrowLeft size={15} />
+              <span>{backLabel}</span>
+            </button>
+          ) : <div />}
+
+          {!shareToken && (
+            <SharePopover apiFetch={apiFetch} shareType="walk" walkId={walkId} label="Share" />
+          )}
+        </div>
+
         {isEditingName ? (
-          <form onSubmit={handleRenameSubmit} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem' }}>
+          <form onSubmit={handleRenameSubmit} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
             <input
               type="text"
+              className="ui-input"
               value={editedName}
-              onChange={e => setEditedName(e.target.value)}
+              onChange={(e) => setEditedName(e.target.value)}
               style={{
-                fontSize: '1.2rem',
+                fontSize: '1.15rem',
                 fontWeight: 700,
-                padding: '0.3rem 0.6rem',
-                borderRadius: '4px',
-                border: '1px solid var(--border)',
-                background: 'var(--bg)',
-                color: 'var(--text)',
-                flex: '1',
-                maxWidth: '400px'
+                flex: '1 1 240px',
+                maxWidth: '420px',
               }}
-              placeholder="Walk name"
+              placeholder="Activity name"
               autoFocus
             />
-            <button className="btn-primary" type="submit" style={{ padding: '0.3rem 0.8rem', fontSize: '0.9rem' }}>Save</button>
-            <button className="btn-secondary" type="button" onClick={() => { setIsEditingName(false); setEditedName(data.name || data.date || '') }} style={{ padding: '0.3rem 0.8rem', fontSize: '0.9rem' }}>Cancel</button>
+            <button className="btn-primary" type="submit" style={{ padding: '0.4rem 0.9rem', fontSize: '0.84rem' }}>Save</button>
+            <button
+              className="btn-secondary"
+              type="button"
+              onClick={() => {
+                setIsEditingName(false)
+                setEditedName(data.name || data.date || '')
+              }}
+            >
+              Cancel
+            </button>
           </form>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
-            <h2 style={{ fontSize: '1.4rem', fontWeight: 700, letterSpacing: 'normal', textTransform: 'none', color: 'var(--text)', margin: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
+            <span className="sport-icon-badge" style={{ width: 34, height: 34 }}>
+              <SportIcon sportType={sportType} size={17} />
+            </span>
+            <h2 style={{ fontSize: '1.35rem', fontWeight: 800, letterSpacing: '-0.02em', textTransform: 'none', color: 'var(--text)', margin: 0 }}>
               {walkTitle}
             </h2>
             {!shareToken && (
               <button
+                type="button"
+                className="btn-icon"
+                style={{ width: 28, height: 28, padding: 0 }}
                 onClick={() => setIsEditingName(true)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  padding: '4px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  opacity: 0.6
-                }}
-                title="Rename walk"
+                title="Rename activity"
+                aria-label="Rename activity"
               >
-                ✏️
+                <Pencil size={13} />
               </button>
             )}
           </div>
         )}
-        <p className="analysis-subtitle">{subtitleParts.join(' · ')}</p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.45rem' }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.25rem',
-              fontSize: '0.78rem',
-              fontWeight: 600,
-              padding: '0.18rem 0.55rem',
-              borderRadius: '999px',
-              background: '#f1f5f9',
-              border: '1px solid #cbd5e1',
-              color: '#1e293b',
-            }}
-          >
-            {sportMeta.icon} {sportMeta.label}
+
+        <p className="analysis-subtitle mono-num">{subtitleParts.join(' · ')}</p>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.55rem' }}>
+          <span className="badge-pill">
+            <SportIcon sportType={sportType} size={13} />
+            <span>{sportMeta.label}</span>
           </span>
+
           {!shareToken ? (
             <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                fontSize: '0.78rem',
-                fontWeight: 600,
-                padding: '0.12rem 0.5rem',
-                borderRadius: '999px',
-                background: modalityMeta.bg,
-                border: `1px solid ${modalityMeta.border}`,
-                color: modalityMeta.color,
-              }}
+              className={`badge-pill ${modalityMeta.badgeClass}`}
+              style={{ cursor: 'pointer' }}
               title="Click to override physiological modality classification"
             >
               <span>Modality:</span>
@@ -1205,75 +1153,55 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                 style={{
                   border: 'none',
                   background: 'transparent',
-                  color: modalityMeta.color,
+                  color: 'inherit',
                   fontWeight: 700,
-                  fontSize: '0.78rem',
+                  fontSize: '0.76rem',
                   cursor: 'pointer',
                   outline: 'none',
                 }}
               >
                 {MODALITY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} style={{ color: '#1e293b' }}>
+                  <option key={opt.value} value={opt.value} style={{ color: 'var(--text)', background: 'var(--surface)' }}>
                     {opt.label}
                   </option>
                 ))}
               </select>
-              {modalitySource === 'override' && <span style={{ fontSize: '0.7rem', opacity: 0.8 }}>(manual)</span>}
+              {modalitySource === 'override' && <span style={{ fontSize: '0.68rem', opacity: 0.8 }}>(manual)</span>}
             </label>
           ) : (
-            <span
-              style={{
-                fontSize: '0.78rem',
-                fontWeight: 600,
-                padding: '0.18rem 0.55rem',
-                borderRadius: '999px',
-                background: modalityMeta.bg,
-                border: `1px solid ${modalityMeta.border}`,
-                color: modalityMeta.color,
-              }}
-            >
+            <span className={`badge-pill ${modalityMeta.badgeClass}`}>
               {modalityMeta.label}
             </span>
           )}
+
           {isIndoor && (
-            <span
-              style={{
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                padding: '0.16rem 0.55rem',
-                borderRadius: '999px',
-                background: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                color: '#475569',
-              }}
-            >
-              🏠 Indoor / Non-GPS ({isTimeAxis ? 'Time Axis' : 'Distance Axis'})
+            <span className="badge-pill">
+              <Home size={12} />
+              <span>Indoor / Non-GPS ({isTimeAxis ? 'Time Axis' : 'Distance Axis'})</span>
             </span>
           )}
+
           {hrBasis && hrAvailable && (
             <span
+              className="badge-pill"
               style={{
-                fontSize: '0.74rem',
-                padding: '0.16rem 0.55rem',
-                borderRadius: '999px',
-                background: '#f0fdf4',
-                border: '1px solid #bbf7d0',
-                color: '#166534',
+                background: 'var(--status-ok-bg)',
+                borderColor: 'var(--status-ok-border)',
+                color: 'var(--status-ok)',
               }}
               title={`Karvonen %HRR basis: Max HR ${hrBasis.hr_max} bpm (${hrBasis.hr_max_source}), Resting HR ${hrBasis.hr_rest} bpm (${hrBasis.hr_rest_source})`}
             >
-              ❤️ HRR {hrBasis.hr_rest}–{hrBasis.hr_max} bpm ({hrBasis.hr_max_source === 'user_max_hr' ? 'user max' : hrBasis.hr_max_source === 'age_tanaka' ? 'Tanaka age' : 'default'}, {hrBasis.hr_rest_source === 'wellness_sync' ? 'Garmin rest' : hrBasis.hr_rest_source === 'user_resting_hr' ? 'user rest' : 'default rest'})
+              <HeartPulse size={12} />
+              <span className="mono-num">
+                HRR {hrBasis.hr_rest}–{hrBasis.hr_max} bpm
+              </span>
+              <span>
+                ({hrBasis.hr_max_source === 'user_max_hr' ? 'user max' : hrBasis.hr_max_source === 'age_tanaka' ? 'Tanaka age' : 'default'}, {hrBasis.hr_rest_source === 'wellness_sync' ? 'Garmin rest' : hrBasis.hr_rest_source === 'user_resting_hr' ? 'user rest' : 'default rest'})
+              </span>
             </span>
           )}
-        </div>
-        {!hrAvailable && (
-          <p className="hint" style={{ marginTop: '0.4rem', color: '#92400e' }}>
-            ⚠️ Heart-rate telemetry was not recorded for this activity; %HRR intensity zones and HR-based decoupling are unavailable.
-          </p>
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.35rem' }}>
-          <span className="analysis-subtitle" style={{ fontSize: '0.9rem' }}>Rating:</span>
-          <div style={{ display: 'inline-flex', gap: '0.15rem' }}>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', marginLeft: 'auto' }}>
             {[1, 2, 3, 4, 5].map((star) => {
               const active = star <= rating
               return (
@@ -1286,89 +1214,54 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
                     background: 'none',
                     border: 'none',
                     cursor: shareToken ? 'default' : 'pointer',
-                    padding: '0.1rem',
-                    fontSize: '1.25rem',
-                    opacity: active ? 1 : 0.25,
-                    transition: 'opacity 0.15s ease'
+                    padding: '0.12rem',
+                    color: 'var(--status-warn)',
+                    opacity: active ? 1 : 0.28,
+                    display: 'inline-flex',
                   }}
                   title={shareToken ? `Rated ${rating}/5` : `Rate ${star} stars`}
+                  aria-label={`Rate ${star} out of 5`}
                 >
-                  ⭐
+                  <Star size={16} fill={active ? 'currentColor' : 'none'} />
                 </button>
               )
             })}
           </div>
         </div>
-        {!shareToken && (
-          <>
-            <div style={{ marginTop: '0.7rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button className="btn-secondary" type="button" onClick={createShareLink} disabled={shareBusy}>
-                {shareBusy ? 'Working…' : 'Create Share Link'}
-              </button>
-              <span className="analysis-subtitle" style={{ fontSize: '0.8rem' }}>
-                Shared links are public and do not require login.
-              </span>
-            </div>
-            {shareMessage && (
-              <p className={shareMessage.toLowerCase().includes('failed') ? 'msg-error' : 'analysis-subtitle'} style={{ marginTop: '0.55rem' }}>
-                {shareMessage}
-              </p>
-            )}
-            {shareLinks.length > 0 && (
-              <div className="trend-table-wrap" style={{ marginTop: '0.7rem' }}>
-                <table className="trend-table">
-                  <thead>
-                    <tr>
-                      <th>Created</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shareLinks.map((link) => {
-                      const active = !link.revoked_at
-                      return (
-                        <tr key={link.token}>
-                          <td>{link.created_at ? new Date(link.created_at).toLocaleString() : 'n/a'}</td>
-                          <td>{active ? 'Active' : 'Revoked'}</td>
-                          <td>
-                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                              <button className="btn-secondary" type="button" onClick={() => copyShareLink(link.token)}>
-                                Copy
-                              </button>
-                              {active ? (
-                                <button className="btn-danger" type="button" onClick={() => revokeShareLink(link.token)}>
-                                  Revoke
-                                </button>
-                              ) : null}
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
+
+        {!hrAvailable && (
+          <p className="hint" style={{ marginTop: '0.5rem', color: 'var(--status-warn)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <AlertTriangle size={14} />
+            <span>Heart-rate telemetry was not recorded for this activity; %HRR intensity zones and HR-based decoupling are unavailable.</span>
+          </p>
         )}
       </section>
 
       {pairedSessions.length > 0 && (
-        <section className="card" style={{ borderLeft: '4px solid #7c3aed', background: '#faf5ff' }}>
-          <h2 style={{ color: '#5b21b6', marginBottom: '0.4rem' }}>🔗 Paired Back-to-Back Exercise Sequence</h2>
+        <section
+          className="card"
+          style={{
+            borderLeft: '4px solid var(--status-purple)',
+            background: 'var(--status-purple-bg)',
+            borderColor: 'var(--status-purple-border)',
+          }}
+        >
+          <h2 style={{ color: 'var(--status-purple)', marginBottom: '0.45rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Link2 size={14} />
+            <span>Paired Back-to-Back Exercise Sequence</span>
+          </h2>
           {pairedSessions.map((pair, idx) => (
-            <div key={idx} style={{ fontSize: '0.88rem', color: '#3b0764', marginBottom: idx < pairedSessions.length - 1 ? '0.6rem' : 0 }}>
+            <div key={idx} style={{ fontSize: '0.86rem', color: 'var(--text)', marginBottom: idx < pairedSessions.length - 1 ? '0.6rem' : 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.25rem' }}>
-                <strong style={{ background: '#ede9fe', padding: '0.15rem 0.55rem', borderRadius: '999px' }}>
+                <span className="badge-pill badge-modality-resistance">
                   {formatOrderPatternLabel(pair.order_pattern)}
-                </strong>
+                </span>
                 <span>{pair.first_name} → {pair.second_name} ({pair.gap_minutes} min gap)</span>
                 {pair.combined_bg_delta_mmol != null && (
-                  <strong>Combined BG Δ: {formatGlucoseDelta(pair.combined_bg_delta_mmol, glucoseUnit)}</strong>
+                  <strong className="mono-num">Combined BG Δ: {formatGlucoseDelta(pair.combined_bg_delta_mmol, glucoseUnit)}</strong>
                 )}
               </div>
-              <p style={{ margin: 0, fontSize: '0.83rem', color: '#4c1d95' }}>{pair.clinical_note}</p>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{pair.clinical_note}</p>
             </div>
           ))}
         </section>
@@ -1432,7 +1325,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             >
               <ResponsiveContainer width="100%" height={290}>
                 <LineChart data={activityRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
                   <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
                   <YAxis
                     yAxisId="alt"
@@ -1473,7 +1366,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               >
                 <ResponsiveContainer width="100%" height={290}>
                   <ComposedChart data={weatherChartRowsSmoothed} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
                     <XAxis dataKey="distance_km" type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatDistanceTick} unit=" km" />
                     <YAxis yAxisId="temp" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} domain={['dataMin - 1', 'dataMax + 1']} tickFormatter={(v) => num(v, 1)} unit="°C" />
                     <YAxis yAxisId="wind" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 1)} unit=" km/h" />
@@ -1495,7 +1388,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             >
               <ResponsiveContainer width="100%" height={290}>
                 <LineChart data={stressRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
                   <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
                   <YAxis yAxisId="hr" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" bpm" />
                   <YAxis yAxisId="res" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 1)} unit=" bpm" />
@@ -1515,7 +1408,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             >
               <ResponsiveContainer width="100%" height={290}>
                 <ComposedChart data={trendChartRows} margin={DISTANCE_CHART_MARGIN}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
                   <XAxis
                     dataKey="x_index"
                     type="number"
@@ -1624,7 +1517,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             >
               <ResponsiveContainer width="100%" height={290}>
                 <LineChart data={elevationHrBgChartRows} syncId="activitySync" syncMethod="value" margin={DISTANCE_CHART_MARGIN}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
                   <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
                   <YAxis yAxisId="alt" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit={isTimeAxis && telemetrySummary.avg_power_w != null ? ' W' : ' m'} />
                   <YAxis yAxisId="hr" orientation="right" width={DISTANCE_RIGHT_Y_WIDTH} tickFormatter={(v) => num(v, 0)} unit=" bpm" />
@@ -1758,7 +1651,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               }}
               onMouseLeave={() => setActiveDistance(null)}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5ebf1" />
+              <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
               <XAxis dataKey={xKey} type="number" domain={distanceDomain} ticks={distanceTicks} allowDataOverflow tickFormatter={formatXTick} unit={xUnit} />
               <YAxis yAxisId="bg" orientation="left" width={DISTANCE_LEFT_Y_WIDTH} tickFormatter={(v) => num(v, bgDecimals)} unit={` ${glucoseUnit}`} />
               {hasInsulin && (
@@ -1850,17 +1743,17 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               <div className="insights-chart-half">
                 <ResponsiveContainer width="100%" height={220}>
                   <BarChart data={phaseRows} margin={{ top: 20, right: 16, left: 8, bottom: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#2a2a2a" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#aaa' }} />
-                    <YAxis tick={{ fontSize: 11, fill: '#aaa' }} unit={` ${glucoseUnit}/h`} width={70} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
+                    <YAxis tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} unit={` ${glucoseUnit}/h`} width={70} />
                     <Tooltip formatter={(v) => [`${fmt(v, bgSlopeDecimals)} ${glucoseUnit}/h`, 'Slope']} />
-                    <Bar dataKey="slope_display" name="BG slope" label={{ position: 'top', fontSize: 10, fill: '#ccc', formatter: (v) => fmt(v, bgSlopeDecimals) }}>
+                    <Bar dataKey="slope_display" name="BG slope" label={{ position: 'top', fontSize: 10, fill: chartTheme.axis, formatter: (v) => fmt(v, bgSlopeDecimals) }}>
                       {phaseRows.map((row, i) => {
                         const colors = ['#7986cb', '#9c27b0', '#26a69a']
                         return <Cell key={i} fill={colors[i % colors.length]} />
                       })}
                     </Bar>
-                    <text x="50%" y={12} textAnchor="middle" fill="#ccc" fontSize={12}>Glucose Response By Phase</text>
+                    <text x="50%" y={12} textAnchor="middle" fill={chartTheme.axis} fontSize={12}>Glucose Response By Phase</text>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1869,15 +1762,15 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
               <div className="insights-chart-half">
                 <ResponsiveContainer width="100%" height={220}>
                   <ComposedChart data={intensityRows} margin={{ top: 20, right: 50, left: 8, bottom: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#2a2a2a" />
-                    <XAxis dataKey="zone" tick={{ fontSize: 11, fill: '#aaa' }} />
-                    <YAxis yAxisId="sd" orientation="left" tick={{ fontSize: 11, fill: '#aaa' }} label={{ value: `BG SD (${glucoseUnit})`, angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 10, fill: '#aaa' } }} />
-                    <YAxis yAxisId="slope" orientation="right" tick={{ fontSize: 11, fill: '#aaa' }} label={{ value: `BG slope (${glucoseUnit}/h)`, angle: 90, position: 'insideRight', offset: 12, style: { fontSize: 10, fill: '#aaa' } }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                    <XAxis dataKey="zone" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} />
+                    <YAxis yAxisId="sd" orientation="left" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} label={{ value: `BG SD (${glucoseUnit})`, angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 10, fill: chartTheme.axis } }} />
+                    <YAxis yAxisId="slope" orientation="right" tick={{ fontSize: 11, fill: chartTheme.axis }} stroke={chartTheme.grid} label={{ value: `BG slope (${glucoseUnit}/h)`, angle: 90, position: 'insideRight', offset: 12, style: { fontSize: 10, fill: chartTheme.axis } }} />
                     <Tooltip />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
                     <Bar yAxisId="sd" dataKey="bg_std_display" name="BG SD" fill="#ef5b0c" barSize={24} />
                     <Line yAxisId="slope" type="monotone" dataKey="bg_slope_display" name="BG Slope" stroke="#0a8f8f" strokeWidth={2} dot={{ r: 3 }} />
-                    <text x="50%" y={12} textAnchor="middle" fill="#ccc" fontSize={12}>HR Zone vs Glucose Stability</text>
+                    <text x="50%" y={12} textAnchor="middle" fill={chartTheme.axis} fontSize={12}>HR Zone vs Glucose Stability</text>
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
@@ -2011,7 +1904,7 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
         {riskProfile ? (
           <>
             {riskProfile.modality_summary && (
-              <div style={{ marginBottom: '0.75rem', padding: '0.6rem 0.8rem', borderRadius: '6px', background: modalityMeta.bg, borderLeft: `3px solid ${modalityMeta.color}`, fontSize: '0.85rem', color: '#1e293b' }}>
+              <div style={{ marginBottom: '0.75rem', padding: '0.6rem 0.85rem', borderRadius: 'var(--radius)', background: modalityMeta.bg, borderLeft: `3px solid ${modalityMeta.color}`, fontSize: '0.85rem', color: 'var(--text)' }}>
                 <strong style={{ color: modalityMeta.color }}>{modalityMeta.label} Modality Context:</strong>{' '}
                 {riskProfile.modality_summary}
               </div>
@@ -2225,8 +2118,9 @@ export default function WalkAnalysisView({ walkId, insulinProfile, apiFetch, sha
             Evidence-based retrospective notes tailored to <strong>{modalityMeta.label}</strong> exercise (Riddell et al. 2017 &amp; 2023 T1DEXI; Parent et al. 2024; Scott et al. 2021; Zaharieva et al. 2020).
           </p>
           {riskProfile.disclaimer && (
-            <p style={{ fontSize: '0.76rem', color: '#64748b', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: '6px', padding: '0.45rem 0.7rem', marginBottom: '1rem' }}>
-              ℹ️ {riskProfile.disclaimer}
+            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', background: 'var(--surface-tint)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '0.5rem 0.75rem', marginBottom: '1rem', display: 'flex', alignItems: 'flex-start', gap: '0.45rem' }}>
+              <Info size={14} style={{ flexShrink: 0, marginTop: 2, color: 'var(--status-info)' }} />
+              <span>{riskProfile.disclaimer}</span>
             </p>
           )}
           <div style={{ display: 'grid', gap: '1rem', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
