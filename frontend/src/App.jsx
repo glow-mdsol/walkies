@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   CalendarClock,
   Dumbbell,
@@ -78,6 +79,8 @@ export default function App() {
   // Overlays / Drawers
   const [showSettings, setShowSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState('clinical')
+  const [garminReconnectPrompt, setGarminReconnectPrompt] = useState(false)
+  const [garminSessionExpired, setGarminSessionExpired] = useState(false)
   const [showSyncDrawer, setShowSyncDrawer] = useState(false)
   const [importDrawerMode, setImportDrawerMode] = useState(null) // null | 'exercise' | 'lifestyle'
 
@@ -145,7 +148,10 @@ export default function App() {
         if (!r.ok) throw new Error('Could not load user settings')
         return r.json()
       })
-      .then(setUserSettings)
+      .then((data) => {
+        setUserSettings(data)
+        setGarminSessionExpired(Boolean(data?.garmin_session_expired || data?.garmin_session_status === 'expired'))
+      })
       .catch((err) => setError(err.message || 'Could not load user settings'))
   }, [apiFetch, idToken])
 
@@ -202,7 +208,16 @@ export default function App() {
         body: JSON.stringify(buildSyncRangeBody()),
       })
       const payload = await res.json().catch(() => ({}))
+      if (res.status === 401) {
+        setGarminSessionExpired(true)
+        toast.warning(
+          'Garmin Connect session expired',
+          'Please reconnect your Garmin account in Settings to resume syncing.',
+        )
+        return
+      }
       if (!res.ok) throw new Error(payload.detail || 'Garmin sync failed')
+      setGarminSessionExpired(false)
       const count = payload.imported?.length ?? 0
       const epochsCount = payload.epochs_upserted ?? 0
       if (count > 0 || epochsCount > 0) {
@@ -275,7 +290,7 @@ export default function App() {
 
   const handleSyncAll = async () => {
     const tasks = []
-    if (userSettings?.garmin_email) tasks.push(handleGarminSync())
+    if (userSettings?.garmin_email && !garminSessionExpired) tasks.push(handleGarminSync())
     if (userSettings?.carelink_email) tasks.push(handleCarelinkSync())
     if (userSettings?.dexcom_username) tasks.push(handleDexcomSync())
     await Promise.allSettled(tasks)
@@ -362,9 +377,16 @@ export default function App() {
     window.history.replaceState({}, '', url.pathname + url.search)
   }
 
-  const openSettingsTab = (tab = 'clinical') => {
+  const openSettingsTab = (tab = 'clinical', options = {}) => {
     setSettingsTab(tab)
+    setGarminReconnectPrompt(Boolean(options.reconnectGarmin))
     setShowSettings(true)
+  }
+
+  const handleOpenGarminReconnect = () => {
+    setShowSyncDrawer(false)
+    setImportDrawerMode(null)
+    openSettingsTab('garmin', { reconnectGarmin: true })
   }
 
   const isSettingsLoading = idToken && !userSettings
@@ -459,7 +481,9 @@ export default function App() {
               >
                 <RefreshCw size={14} className={anySyncing ? 'icon-spin' : ''} />
                 <span className="hide-sm">{anySyncing ? 'Syncing' : 'Sync'}</span>
-                <span className={`sync-dot${hasConnectedProviders ? '' : ' sync-dot--idle'}`} />
+                <span
+                  className={`sync-dot${garminSessionExpired ? ' sync-dot--warn' : hasConnectedProviders ? '' : ' sync-dot--idle'}`}
+                />
               </button>
             )}
 
@@ -617,6 +641,35 @@ export default function App() {
           </div>
         )}
 
+        {isAuthenticatedDashboard && garminSessionExpired && !showSettings && (
+          <div
+            role="status"
+            style={{
+              padding: '0.7rem 1rem',
+              background: 'var(--status-warn-bg)',
+              border: '1px solid var(--status-warn-border)',
+              borderRadius: 'var(--radius-lg)',
+              color: 'var(--text)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+              fontSize: '0.85rem',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+              <AlertTriangle size={16} style={{ color: 'var(--status-warn)', flexShrink: 0 }} />
+              <span>
+                <strong>Garmin Connect session expired.</strong> Reconnect to resume syncing workouts and 15-minute lifestyle epochs.
+              </span>
+            </span>
+            <button type="button" className="btn-primary" style={{ padding: '0.38rem 0.85rem', fontSize: '0.8rem' }} onClick={handleOpenGarminReconnect}>
+              Reconnect Garmin
+            </button>
+          </div>
+        )}
+
         {shareToken ? (
           sharedDailyPayload ? (
             <DailyAggregateView
@@ -649,8 +702,17 @@ export default function App() {
             onSave={handleSaveSettings}
             isRegistration={false}
             initialTab={settingsTab}
+            garminSessionExpired={garminSessionExpired}
+            autoOpenGarminReconnect={garminReconnectPrompt}
+            onGarminReconnected={() => {
+              setGarminSessionExpired(false)
+              setGarminReconnectPrompt(false)
+              fetchSettings()
+              setLifestyleRefreshNonce((n) => n + 1)
+            }}
             onBack={() => {
               setShowSettings(false)
+              setGarminReconnectPrompt(false)
               fetchSettings()
             }}
             onDeleteAccount={handleDeleteAccount}
@@ -687,7 +749,10 @@ export default function App() {
             activeTab={lifestyleTab}
             onTabChange={setLifestyleTab}
             onSelectWalk={(id) => handleOpenWalk(id, { fromLifestyle: true })}
-            onOpenSettings={(tab) => openSettingsTab(tab || 'clinical')}
+            onOpenSettings={(tab) =>
+              tab === 'garmin' ? handleOpenGarminReconnect() : openSettingsTab(tab || 'clinical')
+            }
+            onGarminSessionExpired={() => setGarminSessionExpired(true)}
           />
         )}
       </main>
@@ -697,6 +762,7 @@ export default function App() {
         open={showSyncDrawer}
         onClose={() => setShowSyncDrawer(false)}
         userSettings={userSettings}
+        garminSessionExpired={garminSessionExpired}
         syncStartDate={syncStartDate}
         syncEndDate={syncEndDate}
         onStartDateChange={setSyncStartDate}
@@ -713,6 +779,7 @@ export default function App() {
         onSyncDexcom={handleDexcomSync}
         onSyncAll={handleSyncAll}
         onOpenSettings={openSettingsTab}
+        onReconnectGarmin={handleOpenGarminReconnect}
       />
 
       <ImportDrawer
@@ -721,6 +788,9 @@ export default function App() {
         onClose={() => setImportDrawerMode(null)}
         apiFetch={apiFetch}
         garminEmail={userSettings?.garmin_email}
+        garminSessionExpired={garminSessionExpired}
+        onGarminSessionExpired={() => setGarminSessionExpired(true)}
+        onReconnectGarmin={handleOpenGarminReconnect}
         onUploaded={() => {
           fetchWalks()
           setLifestyleRefreshNonce((n) => n + 1)

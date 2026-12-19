@@ -74,6 +74,7 @@ export default function DailyAggregateView({
   userSettings,
   onSelectWalk,
   onOpenSettings,
+  onGarminSessionExpired = null,
   shareToken = null,
   sharedInitialData = null,
   activeTab = null, // 'daily' | 'trends' when controlled by Lifestyle Mode sub-nav
@@ -175,6 +176,7 @@ export default function DailyAggregateView({
         if (requestSeq !== latestFetchSeqRef.current) return
         if (res.status === 401) {
           setGarminSessionExpired(true)
+          onGarminSessionExpired?.()
           return
         }
         if (res.status === 429) {
@@ -221,7 +223,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken],
+    [apiFetch, shareToken, onGarminSessionExpired],
   )
 
   const loadDailyData = useCallback(
@@ -238,7 +240,10 @@ export default function DailyAggregateView({
         if (!res.ok) throw new Error(payload.detail || 'Failed to load daily correlation analysis')
         if (reqSeq !== latestFetchSeqRef.current) return
         setDailyData(payload)
-        if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+        if (payload?.garmin_sync_status?.session_expired) {
+          setGarminSessionExpired(true)
+          onGarminSessionExpired?.()
+        } else if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
           checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
         }
       } catch (err) {
@@ -251,7 +256,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch],
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, onGarminSessionExpired],
   )
 
   const loadRangeData = useCallback(
@@ -271,7 +276,10 @@ export default function DailyAggregateView({
         if (!res.ok) throw new Error(payload.detail || 'Failed to load multi-day summary')
         if (reqSeq !== latestFetchSeqRef.current) return
         setRangeData(payload)
-        if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+        if (payload?.garmin_sync_status?.session_expired) {
+          setGarminSessionExpired(true)
+          onGarminSessionExpired?.()
+        } else if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
           checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
         }
       } catch (err) {
@@ -284,7 +292,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch],
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, onGarminSessionExpired],
   )
 
   useEffect(() => {
