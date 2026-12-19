@@ -330,7 +330,9 @@ def fetch_garmin_epochs_for_dates(
                 res = client.get_steps_data(d_str)
                 if isinstance(res, list):
                     raw_steps = res
-            except Exception:
+            except Exception as exc:
+                if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                    raise
                 raw_steps = []
 
         if has_stats:
@@ -338,7 +340,9 @@ def fetch_garmin_epochs_for_dates(
                 res = client.get_stats(d_str)
                 if isinstance(res, dict):
                     raw_stats = res
-            except Exception:
+            except Exception as exc:
+                if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                    raise
                 raw_stats = {}
 
         if has_hr:
@@ -346,7 +350,9 @@ def fetch_garmin_epochs_for_dates(
                 res = client.get_heart_rates(d_str)
                 if isinstance(res, (dict, list)):
                     raw_hr = res
-            except Exception:
+            except Exception as exc:
+                if _is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                    raise
                 raw_hr = {}
 
         day_epochs = normalize_garmin_day_epochs(
@@ -370,9 +376,39 @@ def fetch_garmin_epochs_for_dates(
 
 
 
-def _is_garmin_auth_error(exc: Exception) -> bool:
+def is_garmin_auth_error(exc: Exception) -> bool:
+    """Return True if an upstream Garmin exception indicates an expired/invalid session."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 401:
+        return True
+    response = getattr(exc, "response", None)
+    if response is not None and getattr(response, "status_code", None) in (401, 403):
+        return True
+    cls_name = type(exc).__name__.lower()
+    if "authentication" in cls_name or "unauthorized" in cls_name:
+        return True
     msg = str(getattr(exc, "detail", exc)).lower()
-    return any(w in msg for w in ("401", "unauthorized", "expired", "invalid session", "reconnect"))
+    return any(
+        w in msg
+        for w in (
+            "401",
+            "unauthorized",
+            "403",
+            "forbidden",
+            "expired",
+            "invalid session",
+            "reconnect",
+            "authentication",
+            "oauth",
+            "not logged in",
+            "login failed",
+            "token",
+        )
+    )
+
+
+def _is_garmin_auth_error(exc: Exception) -> bool:
+    return is_garmin_auth_error(exc)
 
 
 def _is_garmin_rate_limit_error(exc: Exception) -> bool:

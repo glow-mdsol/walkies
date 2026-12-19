@@ -161,7 +161,18 @@ function FieldRow({ label, hint, children }) {
   )
 }
 
-export default function UserSettings({ userSettings, onSave, isRegistration, onBack, onDeleteAccount, apiFetch, initialTab = 'clinical' }) {
+export default function UserSettings({
+  userSettings,
+  onSave,
+  isRegistration,
+  onBack,
+  onDeleteAccount,
+  apiFetch,
+  initialTab = 'clinical',
+  garminSessionExpired = false,
+  autoOpenGarminReconnect = false,
+  onGarminReconnected,
+}) {
   const [form, setForm] = useState(() => {
     if (userSettings && userSettings.updated_at) {
       let userType = userSettings.user_type
@@ -318,10 +329,18 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
     }
   }
 
-  const [garminEmailInput, setGarminEmailInput] = useState('')
+  const isGarminExpired = Boolean(
+    garminSessionExpired || userSettings?.garmin_session_expired || userSettings?.garmin_session_status === 'expired',
+  )
+  const [garminEmailInput, setGarminEmailInput] = useState(() => form.garmin_email || '')
   const [garminPasswordInput, setGarminPasswordInput] = useState('')
   const [garminMfaCode, setGarminMfaCode] = useState('')
-  const [garminStatus, setGarminStatus] = useState(() => form.garmin_email ? 'connected' : 'idle')
+  const [garminStatus, setGarminStatus] = useState(() => {
+    if (!form.garmin_email) return 'idle'
+    if (autoOpenGarminReconnect) return 'reconnecting'
+    if (isGarminExpired) return 'expired'
+    return 'connected'
+  })
   const [garminError, setGarminError] = useState(null)
 
   const [carelinkFile, setCarelinkFile] = useState(null)
@@ -330,12 +349,17 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
   const [uploadingCarelink, setUploadingCarelink] = useState(false)
 
   useEffect(() => {
-    if (form.garmin_email) {
-      setGarminStatus('connected')
-    } else {
+    if (!form.garmin_email) {
       setGarminStatus('idle')
+      return
     }
-  }, [form.garmin_email])
+    setGarminEmailInput((prev) => prev || form.garmin_email)
+    setGarminStatus((curr) => {
+      if (curr === 'connecting' || curr === 'mfa_required' || curr === 'reconnecting') return curr
+      if (autoOpenGarminReconnect) return 'reconnecting'
+      return isGarminExpired ? 'expired' : 'connected'
+    })
+  }, [form.garmin_email, isGarminExpired, autoOpenGarminReconnect])
 
   useEffect(() => {
     if (form.carelink_email) {
@@ -414,11 +438,14 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
         setGarminStatus('mfa_required')
       } else {
         setGarminStatus('connected')
+        setGarminPasswordInput('')
+        setGarminMfaCode('')
         updateRoot('garmin_email', garminEmailInput)
-        toast.success('Connected to Garmin Connect')
+        onGarminReconnected?.()
+        toast.success('Connected to Garmin Connect', 'Fresh session established.')
       }
     } catch (err) {
-      setGarminStatus('error')
+      setGarminStatus(form.garmin_email ? 'reconnecting' : 'error')
       setGarminError(err.message)
     }
   }
@@ -438,8 +465,11 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       if (!res.ok) throw new Error(payload.detail || 'MFA validation failed')
 
       setGarminStatus('connected')
+      setGarminPasswordInput('')
+      setGarminMfaCode('')
       updateRoot('garmin_email', garminEmailInput)
-      toast.success('Connected to Garmin Connect')
+      onGarminReconnected?.()
+      toast.success('Connected to Garmin Connect', 'Two-factor session established.')
     } catch (err) {
       setGarminStatus('mfa_required')
       setGarminError(err.message)
@@ -467,6 +497,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
       setGarminPasswordInput('')
       setGarminMfaCode('')
       updateRoot('garmin_email', null)
+      onGarminReconnected?.()
       toast.info('Disconnected from Garmin Connect')
     } catch (err) {
       toast.error('Disconnect failed', err.message)
@@ -1014,17 +1045,122 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
             </p>
 
             {garminStatus === 'connected' ? (
-              <div className="setup-preview" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0.5rem 0 1.5rem', padding: '0.85rem 1.1rem' }}>
-                <div>
-                  <span className="setup-preview-label" style={{ color: 'var(--primary)' }}>Connected</span>
-                  <span style={{ fontSize: '0.9rem' }}>Account: <strong>{form.garmin_email}</strong></span>
+              <div
+                className="setup-preview"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.75rem',
+                  margin: '0.5rem 0 1.5rem',
+                  padding: '0.85rem 1.1rem',
+                  background: 'var(--status-ok-bg)',
+                  borderColor: 'var(--status-ok-border)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                  <span className="setup-preview-label" style={{ color: 'var(--status-ok)' }}>Connected</span>
+                  <span style={{ fontSize: '0.9rem', color: 'var(--text)' }}>
+                    Account: <strong>{form.garmin_email}</strong>
+                  </span>
                 </div>
-                <button className="btn-secondary" type="button" onClick={handleGarminDisconnect} style={{ color: '#be2f2f', borderColor: 'rgba(190, 47, 47, 0.4)', padding: '0.45rem 1rem' }}>
-                  Disconnect Account
-                </button>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    className="btn-secondary"
+                    type="button"
+                    onClick={() => {
+                      setGarminEmailInput(form.garmin_email || '')
+                      setGarminPasswordInput('')
+                      setGarminError(null)
+                      setGarminStatus('reconnecting')
+                    }}
+                  >
+                    Reconnect
+                  </button>
+                  <button className="btn-danger" type="button" onClick={handleGarminDisconnect}>
+                    Disconnect Account
+                  </button>
+                </div>
+              </div>
+            ) : garminStatus === 'expired' ? (
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.85rem',
+                  margin: '0.5rem 0 1.5rem',
+                  padding: '0.95rem 1.15rem',
+                  borderRadius: 'var(--radius-lg)',
+                  background: 'var(--status-warn-bg)',
+                  border: '1px solid var(--status-warn-border)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--status-warn)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <AlertTriangle size={15} />
+                    <span>Session Expired</span>
+                  </span>
+                  <span style={{ fontSize: '0.86rem', color: 'var(--text)' }}>
+                    Your Garmin Connect session for <strong>{form.garmin_email}</strong> has expired. Re-enter your credentials to refresh tokens without losing any data.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    className="btn-primary"
+                    type="button"
+                    onClick={() => {
+                      setGarminEmailInput(form.garmin_email || '')
+                      setGarminPasswordInput('')
+                      setGarminError(null)
+                      setGarminStatus('reconnecting')
+                    }}
+                  >
+                    Reconnect Garmin
+                  </button>
+                  <button className="btn-danger" type="button" onClick={handleGarminDisconnect}>
+                    Disconnect
+                  </button>
+                </div>
               </div>
             ) : (
               <div style={{ marginBottom: '1.5rem' }}>
+                {form.garmin_email && garminStatus !== 'mfa_required' && (
+                  <div
+                    style={{
+                      marginBottom: '0.9rem',
+                      padding: '0.7rem 0.9rem',
+                      borderRadius: 'var(--radius)',
+                      background: isGarminExpired ? 'var(--status-warn-bg)' : 'var(--status-info-bg)',
+                      border: `1px solid ${isGarminExpired ? 'var(--status-warn-border)' : 'var(--status-info-border)'}`,
+                      color: 'var(--text)',
+                      fontSize: '0.84rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.6rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      <strong>{isGarminExpired ? 'Reconnect Expired Session:' : 'Refresh Garmin Session:'}</strong>{' '}
+                      Sign in again to replace cached OAuth tokens for <strong>{form.garmin_email}</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '0.24rem 0.6rem', fontSize: '0.76rem' }}
+                      onClick={() => {
+                        setGarminError(null)
+                        setGarminStatus(isGarminExpired ? 'expired' : 'connected')
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
                 {garminStatus === 'mfa_required' ? (
                   <form onSubmit={handleGarminMfaSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', maxWidth: '380px' }}>
                     <div style={{ padding: '0.65rem 0.85rem', background: 'var(--status-info-bg)', border: '1px solid var(--status-info-border)', borderRadius: 'var(--radius)', color: 'var(--status-info)', fontSize: '0.85rem' }}>
@@ -1050,7 +1186,7 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
                         className="btn-secondary"
                         type="button"
                         onClick={() => {
-                          setGarminStatus('idle')
+                          setGarminStatus(form.garmin_email ? 'reconnecting' : 'idle')
                           setGarminError(null)
                           setGarminMfaCode('')
                         }}
@@ -1096,7 +1232,11 @@ export default function UserSettings({ userSettings, onSave, isRegistration, onB
                       />
                     </div>
                     <button className="btn-primary" type="submit" disabled={garminStatus === 'connecting'} style={{ alignSelf: 'flex-start', padding: '0.55rem 1.2rem' }}>
-                      {garminStatus === 'connecting' ? 'Connecting to Garmin...' : 'Connect Garmin Account'}
+                      {garminStatus === 'connecting'
+                        ? 'Connecting to Garmin…'
+                        : form.garmin_email
+                          ? 'Reconnect Garmin Account'
+                          : 'Connect Garmin Account'}
                     </button>
 
                     {garminError && (

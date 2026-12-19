@@ -25,6 +25,7 @@ from telemetry.activity_types import (
     is_supported_garmin_activity,
     normalize_garmin_type_key,
 )
+from telemetry.garmin_epochs import _is_garmin_rate_limit_error, is_garmin_auth_error
 from telemetry.walk_parsers import _fit_activity_metadata, _fit_file_identity, _fit_time_bounds
 
 from garminconnect import Garmin
@@ -742,8 +743,7 @@ def auto_import_garmin_workouts_for_dates(
             )
             activities = client.get_activities_by_date(sorted_dates[0], sorted_dates[-1])
         except Exception as exc:
-            err_lower = str(exc).lower()
-            if any(w in err_lower for w in ("401", "unauthorized", "expired", "invalid session", "reconnect", "429", "too many requests", "rate limit")):
+            if is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
                 raise
             logger.warning(f"Garmin get_activities_by_date failed: {exc}", extra={"user_sub": user_sub})
             activities = []
@@ -753,8 +753,7 @@ def auto_import_garmin_workouts_for_dates(
             logger.info("Querying recent Garmin activities list (fallback)", extra={"user_sub": user_sub})
             activities = client.get_activities(0, 50)
         except Exception as exc:
-            err_lower = str(exc).lower()
-            if any(w in err_lower for w in ("401", "unauthorized", "expired", "invalid session", "reconnect", "429", "too many requests", "rate limit")):
+            if is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
                 raise
             logger.warning(f"Garmin get_activities failed: {exc}", extra={"user_sub": user_sub})
             activities = []
@@ -813,6 +812,8 @@ def auto_import_garmin_workouts_for_dates(
             imported_walks.append(walk_info)
             logger.info(f"Auto-imported Garmin workout {activity_id} ({act.get('activityName')}) for {act_date}")
         except Exception as exc:
+            if is_garmin_auth_error(exc) or _is_garmin_rate_limit_error(exc):
+                raise
             logger.error(f"Failed to auto-import Garmin activity {activity_id}: {exc}", exc_info=True)
             continue
 

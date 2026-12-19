@@ -15,6 +15,9 @@ export default function UploadForm({
   onUploaded,
   apiFetch,
   garminEmail,
+  garminSessionExpired = false,
+  onGarminSessionExpired,
+  onReconnectGarmin,
   scope = 'exercise',
   embedded = false,
   onOpenSettings,
@@ -50,7 +53,12 @@ export default function UploadForm({
   const [activities, setActivities] = useState([])
   const [loadingActivities, setLoadingActivities] = useState(false)
   const [activitiesError, setActivitiesError] = useState(null)
+  const [garminAuthExpired, setGarminAuthExpired] = useState(Boolean(garminSessionExpired))
   const [selectedActivityId, setSelectedActivityId] = useState('')
+
+  useEffect(() => {
+    setGarminAuthExpired(Boolean(garminSessionExpired))
+  }, [garminSessionExpired])
 
   const fetchGarminActivities = useCallback(async () => {
     if (!garminEmail) return
@@ -58,10 +66,16 @@ export default function UploadForm({
     setActivitiesError(null)
     try {
       const res = await apiFetch('/api/garmin/activities?limit=25')
+      if (res.status === 401) {
+        setGarminAuthExpired(true)
+        onGarminSessionExpired?.()
+        throw new Error('Garmin Connect session expired. Please reconnect in Settings.')
+      }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
         throw new Error(err.detail || 'Failed to fetch activities from Garmin')
       }
+      setGarminAuthExpired(false)
       const data = await res.json()
       const acts = data.activities || []
       setActivities(acts)
@@ -80,13 +94,13 @@ export default function UploadForm({
     } finally {
       setLoadingActivities(false)
     }
-  }, [apiFetch, garminEmail, selectedActivityId])
+  }, [apiFetch, garminEmail, selectedActivityId, onGarminSessionExpired])
 
   useEffect(() => {
-    if (mode === 'garmin' && garminEmail && activities.length === 0) {
+    if (mode === 'garmin' && garminEmail && !garminAuthExpired && activities.length === 0) {
       fetchGarminActivities()
     }
-  }, [mode, garminEmail, activities.length, fetchGarminActivities])
+  }, [mode, garminEmail, garminAuthExpired, activities.length, fetchGarminActivities])
 
   const handleActivitySelect = (activityId) => {
     setSelectedActivityId(activityId)
@@ -145,6 +159,11 @@ export default function UploadForm({
         if (gpxFile) form.append('gpx_file', gpxFile)
 
         const res = await apiFetch('/api/garmin/activities/import', { method: 'POST', body: form })
+        if (res.status === 401) {
+          setGarminAuthExpired(true)
+          onGarminSessionExpired?.()
+          throw new Error('Garmin Connect session expired. Please reconnect in Settings.')
+        }
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}))
           throw new Error(errData.detail || 'Failed to import Garmin activity')
@@ -381,7 +400,35 @@ export default function UploadForm({
                   </button>
                 </div>
 
-                {loadingActivities && activities.length === 0 ? (
+                {garminAuthExpired ? (
+                  <div
+                    style={{
+                      padding: '0.85rem',
+                      background: 'var(--status-warn-bg)',
+                      color: 'var(--text)',
+                      border: '1px solid var(--status-warn-border)',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: '0.83rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.6rem',
+                    }}
+                  >
+                    <div>
+                      <strong>Garmin Connect session expired.</strong> Reconnect your Garmin account to browse and import activities.
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: '0.38rem 0.85rem', fontSize: '0.8rem' }}
+                        onClick={() => (onReconnectGarmin ? onReconnectGarmin() : onOpenSettings?.('garmin'))}
+                      >
+                        Reconnect Garmin
+                      </button>
+                    </div>
+                  </div>
+                ) : loadingActivities && activities.length === 0 ? (
                   <div style={{ padding: '0.9rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
                     Fetching your recent Garmin activities…
                   </div>

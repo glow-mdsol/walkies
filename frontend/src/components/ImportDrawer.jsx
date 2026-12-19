@@ -8,6 +8,9 @@ export default function ImportDrawer({
   onClose,
   apiFetch,
   garminEmail,
+  garminSessionExpired = false,
+  onGarminSessionExpired,
+  onReconnectGarmin,
   onUploaded,
   onOpenSettings,
 }) {
@@ -58,6 +61,13 @@ export default function ImportDrawer({
             embedded
             apiFetch={apiFetch}
             garminEmail={garminEmail}
+            garminSessionExpired={garminSessionExpired}
+            onGarminSessionExpired={onGarminSessionExpired}
+            onReconnectGarmin={() => {
+              onClose()
+              if (onReconnectGarmin) onReconnectGarmin()
+              else onOpenSettings?.('garmin')
+            }}
             onUploaded={() => {
               onUploaded?.()
               onClose()

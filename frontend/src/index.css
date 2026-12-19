@@ -371,6 +371,11 @@ button, input, select, textarea {
   background: var(--text-faint);
 }
 
+.sync-dot--warn {
+  background: var(--status-warn);
+  box-shadow: 0 0 0 3px var(--status-warn-bg);
+}
+
 .user-chip {
   display: inline-flex;
   align-items: center;
