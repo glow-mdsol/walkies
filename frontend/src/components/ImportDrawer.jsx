@@ -7,6 +7,7 @@ export default function ImportDrawer({
   mode = 'exercise', // 'exercise' | 'lifestyle'
   onClose,
   apiFetch,
+  providers = [],
   garminEmail,
   garminSessionExpired = false,
   onGarminSessionExpired,
@@ -60,6 +61,7 @@ export default function ImportDrawer({
             scope={mode}
             embedded
             apiFetch={apiFetch}
+            providers={providers}
             garminEmail={garminEmail}
             garminSessionExpired={garminSessionExpired}
             onGarminSessionExpired={onGarminSessionExpired}

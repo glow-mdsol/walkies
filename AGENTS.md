@@ -30,16 +30,25 @@ walkies/
 │   ├── uv.lock                      # uv lockfile
 │   ├── Dockerfile                   # Container definition for backend deployment
 │   ├── carelink_client2.py          # Standalone client for Medtronic Carelink data
-│   ├── telemetry/                   # Multi-provider activity & CGM/insulin normalizers and clients
-│   │   ├── __init__.py              # Public exports for telemetry ingestion & unit conversion
+│   ├── telemetry/                   # Modular provider plugins, normalizers & clients
+│   │   ├── __init__.py              # Public exports for telemetry ingestion, registry & unit conversion
 │   │   ├── activity_types.py        # Multi-sport FIT/Garmin normalizers, indoor detection & modality classifier
 │   │   ├── common.py                # Canonical mmol/L <-> mg/dL conversion & UTC timestamp helpers
 │   │   ├── walk_parsers.py          # Binary FIT (record/session/sport/lap), GPX track, and CareLink CSV parsers
 │   │   ├── sync_service.py          # Garmin MFA auth state, walk import, and CGM walk overlay sync
-│   │   ├── garmin_epochs.py         # Garmin 15-min intraday epoch & daily wellness fetcher/normalizer
-│   │   ├── carelink_normalizer.py   # Medtronic CareLink 24h API & CSV normalizer
-│   │   ├── dexcom_client.py         # Dexcom Share cloud client (US/OUS) & Dexcom Clarity CSV parser
-│   │   └── tandem_parser.py         # Tandem t:connect CSV parser & multi-provider CSV auto-detector
+│   │   ├── providers/               # Uniform ProviderAdapter plugin architecture
+│   │   │   ├── __init__.py          # default_registry registering garmin, carelink, dexcom, tandem
+│   │   │   ├── base.py              # ProviderAdapter ABC, ProviderManifest, ProviderContext, SyncResult, typed exceptions
+│   │   │   ├── registry.py          # ProviderRegistry & registry-backed CSV auto-detection
+│   │   │   ├── router.py            # Generic FastAPI router (/api/providers, /{id}/{connect,sync,disconnect})
+│   │   │   ├── garmin/              # Garmin Connect adapter (client.py, epochs.py, adapter.py)
+│   │   │   ├── carelink/            # Medtronic CareLink adapter (client.py, normalizer.py, adapter.py)
+│   │   │   ├── dexcom/              # Dexcom Share / Clarity adapter (client.py, adapter.py)
+│   │   │   └── tandem/              # Tandem t:connect CSV adapter (parser.py, adapter.py)
+│   │   ├── garmin_epochs.py         # Backward-compatible re-export shim -> providers/garmin/epochs.py
+│   │   ├── carelink_normalizer.py   # Backward-compatible re-export shim -> providers/carelink/normalizer.py
+│   │   ├── dexcom_client.py         # Backward-compatible re-export shim -> providers/dexcom/client.py
+│   │   └── tandem_parser.py         # Backward-compatible re-export shim -> providers/tandem/parser.py & registry
 │   ├── analytics/                   # Modular analytics engine & persistence
 │   │   ├── __init__.py              # Public exports for analytics helpers
 │   │   ├── db.py                    # SQLite/PostgreSQL database engine, migrations, system logs, settings
@@ -193,6 +202,15 @@ If `task` is installed:
 - **Mode Separation**: Sticky `Walkies` header features a top-level **Mode Switcher** (`Exercise` | `Lifestyle`, persisted via `localStorage['walkies.appMode']` and mirrored to `data-mode`) with emerald vs. indigo mode accents and mode-scoped sub-navigation (`Exercise`: `Activities` | `Routes` + `+ Add Activity`; `Lifestyle`: `Daily Timeline` | `Multi-Day Trends` + `+ Import CGM CSV`).
 - **Clinical-Athletic Light + Dark Theme**: Semantic CSS variables (`[data-theme="light" | "dark"]`, pre-paint init in `frontend/index.html`), `Inter` + `JetBrains Mono` (`tabular-nums`), `lucide-react` icons (`SportIcon.jsx`), and `useChartTheme()` in `ThemeContext.jsx` for dark-mode-safe Recharts.
 - **Drawers, Popovers & Non-Blocking UX**: `SyncDrawer.jsx`, mode-scoped `ImportDrawer.jsx`, compact `SharePopover.jsx`, and `ToastContext.jsx` + `ConfirmContext.jsx` replace legacy inline sync/share panels and all native `window.alert()` / `window.confirm()` dialogs while keeping public `?share=` links strictly read-only.
+
+### 8. Modular Provider Integration Architecture (`007-modular-provider-architecture`)
+- **Uniform Adapter Contract (`backend/telemetry/providers/`)**: Every integration lives under `backend/telemetry/providers/<id>/` and subclasses `ProviderAdapter` (`base.py`) with a declarative `ProviderManifest` (`id`, `display_name`, `category`, `auth_flow`, `capabilities`, `regions`, `csv_format_label`, `token_dir_name`).
+- **Normalized Persistence & Generic Router**: `provider_connections` in `db.py` tracks per-tenant `(user_sub, provider_id)` status (`disconnected` | `connected` | `expired`), `account_label`, `config_json`, `last_sync_at`, `session_expired_at`, and `error_message`, while `router.py` exposes `GET /api/providers` and `POST /api/providers/{id}/{connect,sync,disconnect}` with uniform `401` expiry detection and legacy `/api/garmin/*`, `/api/carelink/*`, `/api/dexcom/*` facades preserved in `main.py`.
+- **Manifest-Driven Frontend**: `App.jsx`, `SyncDrawer.jsx`, `UserSettings.jsx` (unified **Integrations** tab via `ProviderIntegrationCard.jsx`), and `UploadForm.jsx` render dynamically from `GET /api/providers`.
+- **3 Steps to Add a New Provider** (zero edits to `main.py`, `db.py`, `router.py`, or frontend shell):
+  1. Create `backend/telemetry/providers/<new_id>/` with `client.py`/`parser.py` and `adapter.py` subclassing `ProviderAdapter`.
+  2. Register `NewProviderAdapter()` on `default_registry` in `backend/telemetry/providers/__init__.py`.
+  3. Add unit tests with mocked upstream I/O under `backend/tests/`.
 
 ---
 

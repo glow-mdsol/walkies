@@ -45,16 +45,17 @@ walkies/
 │   ├── pyproject.toml         # UV/Python dependencies
 │   ├── uv.lock                # UV lockfile
 │   ├── Dockerfile             # Container definition for deployment
-│   ├── telemetry/             # Multi-provider activity & CGM/insulin normalizers & clients
+│   ├── telemetry/             # Modular provider plugins, activity & CGM/insulin normalizers & clients
 │   │   ├── common.py          # Canonical mmol/L <-> mg/dL conversion & UTC timestamp helpers
 │   │   ├── walk_parsers.py    # Binary FIT, GPX track, and walk-level CareLink CSV parsers
 │   │   ├── sync_service.py    # Garmin MFA auth state, walk import, and CGM walk overlay sync
-│   │   ├── garmin_epochs.py   # Garmin 15-min intraday epoch & daily summary fetcher/normalizer
-│   │   ├── carelink_normalizer.py # Medtronic CareLink 24h API & CSV normalizer
-│   │   ├── dexcom_client.py   # Dexcom Share cloud client (US/OUS) & Clarity CSV parser
-│   │   └── tandem_parser.py   # Tandem t:connect CSV parser & multi-provider CSV auto-detector
+│   │   ├── providers/         # Uniform ProviderAdapter packages (base, registry, router, garmin/, carelink/, dexcom/, tandem/)
+│   │   ├── garmin_epochs.py   # Re-export shim -> providers/garmin/epochs.py
+│   │   ├── carelink_normalizer.py # Re-export shim -> providers/carelink/normalizer.py
+│   │   ├── dexcom_client.py   # Re-export shim -> providers/dexcom/client.py
+│   │   └── tandem_parser.py   # Re-export shim -> providers/tandem/parser.py & ProviderRegistry
 │   ├── analytics/             # Analytics engine, DB persistence, caching & migrations
-│   │   ├── db.py              # SQLite/PostgreSQL engine (walk_analytics, daily_analytics, activity_epochs, glycemic_events, share_links, user_settings, system_logs)
+│   │   ├── db.py              # SQLite/PostgreSQL engine (walk_analytics, daily_analytics, activity_epochs, glycemic_events, provider_connections, share_links, user_settings, system_logs)
 │   │   ├── migrate.py         # UUID walk ID migration & database schema maintenance
 │   │   ├── service.py         # Caching and recomputation orchestration
 │   │   └── models/            # Domain models (daily_correlation, weather_routes, walk_exercise)
@@ -94,7 +95,9 @@ walkies/
 | DELETE | `/api/share-links/{token}` | Revoke a public share link |
 | GET | `/api/shared/{token}/analysis` | Public read-only analysis endpoint for activity, daily, or range share links |
 | GET/POST | `/api/user/settings` | Get/update user diabetic regimen, glucose unit (`mmol/L`/`mg/dL`), thresholds, physiological profile (`age`, `max_hr`, `resting_hr`, `weight_kg`), `auto_fetch_garmin`, `max_auto_fetch_days`, and read-only `is_admin` role |
-| POST | `/api/garmin/login` | Authenticate Garmin Connect (supports 2FA / MFA verification) |
+| GET | `/api/providers` | List all registered telemetry providers with manifests, capabilities, and tenant-scoped connection/expiry status |
+| POST | `/api/providers/{id}/{connect,sync,disconnect}` | Generic provider lifecycle endpoints supporting JSON, multipart token upload, `401` session expiry tracking, and disconnect cleanup |
+| POST | `/api/garmin/login` | Legacy facade: authenticate Garmin Connect (supports 2FA / MFA verification) |
 | POST | `/api/garmin/sync` | Sync all recorded multi-sport FIT activities and 15-min intraday epochs from Garmin Connect (7-day default or up to 30-day custom range) |
 | POST | `/api/garmin/auto-fetch` | On-demand selective historical Garmin epoch + walk fetch with negative caching (`provider_sync_coverage`), in-flight deduplication, and 401/429 cooldown guardrails |
 | GET | `/api/garmin/coverage` | Inspect `provider_sync_coverage` status and missing dates for a date range |
