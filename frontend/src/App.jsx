@@ -79,15 +79,13 @@ export default function App() {
   // Overlays / Drawers
   const [showSettings, setShowSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState('clinical')
-  const [garminReconnectPrompt, setGarminReconnectPrompt] = useState(false)
-  const [garminSessionExpired, setGarminSessionExpired] = useState(false)
+  const [reconnectProviderId, setReconnectProviderId] = useState(null)
+  const [providers, setProviders] = useState([])
   const [showSyncDrawer, setShowSyncDrawer] = useState(false)
   const [importDrawerMode, setImportDrawerMode] = useState(null) // null | 'exercise' | 'lifestyle'
 
   // Sync State
-  const [syncingGarmin, setSyncingGarmin] = useState(false)
-  const [syncingCarelink, setSyncingCarelink] = useState(false)
-  const [syncingDexcom, setSyncingDexcom] = useState(false)
+  const [syncingProviders, setSyncingProviders] = useState({})
   const [syncStartDate, setSyncStartDate] = useState('')
   const [syncEndDate, setSyncEndDate] = useState('')
   const [lifestyleRefreshNonce, setLifestyleRefreshNonce] = useState(0)
@@ -138,6 +136,24 @@ export default function App() {
     [idToken],
   )
 
+  const fetchProviders = useCallback(() => {
+    if (!idToken) {
+      setProviders([])
+      return
+    }
+    apiFetch('/api/providers')
+      .then(async (r) => {
+        if (!r.ok) return null
+        return r.json()
+      })
+      .then((data) => {
+        if (Array.isArray(data?.providers)) {
+          setProviders(data.providers)
+        }
+      })
+      .catch(() => {})
+  }, [apiFetch, idToken])
+
   const fetchSettings = useCallback(() => {
     if (!idToken) {
       setUserSettings(null)
@@ -150,7 +166,6 @@ export default function App() {
       })
       .then((data) => {
         setUserSettings(data)
-        setGarminSessionExpired(Boolean(data?.garmin_session_expired || data?.garmin_session_status === 'expired'))
       })
       .catch((err) => setError(err.message || 'Could not load user settings'))
   }, [apiFetch, idToken])
@@ -166,6 +181,7 @@ export default function App() {
           setIdToken(null)
           setUserProfile(null)
           setWalks([])
+          setProviders([])
           setSelectedWalkId(null)
           setShowSettings(false)
           setUserSettings(null)
@@ -181,7 +197,8 @@ export default function App() {
   useEffect(() => {
     fetchWalks()
     fetchSettings()
-  }, [fetchWalks, fetchSettings, idToken])
+    fetchProviders()
+  }, [fetchWalks, fetchSettings, fetchProviders, idToken])
 
   useEffect(() => {
     if (!idToken) {
@@ -198,102 +215,59 @@ export default function App() {
     return body
   }
 
-  const handleGarminSync = async () => {
-    setSyncingGarmin(true)
+  const handleProviderSync = async (providerId) => {
+    const providerMeta = providers.find((p) => p.id === providerId)
+    const displayName = providerMeta?.display_name || providerId
+    setSyncingProviders((prev) => ({ ...prev, [providerId]: true }))
     setError(null)
     try {
-      const res = await apiFetch('/api/garmin/sync', {
+      const res = await apiFetch(`/api/providers/${encodeURIComponent(providerId)}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildSyncRangeBody()),
       })
       const payload = await res.json().catch(() => ({}))
       if (res.status === 401) {
-        setGarminSessionExpired(true)
+        fetchProviders()
+        fetchSettings()
         toast.warning(
-          'Garmin Connect session expired',
-          'Please reconnect your Garmin account in Settings to resume syncing.',
+          `${displayName} session expired`,
+          `Please reconnect your ${displayName} account in Settings → Integrations to resume syncing.`,
         )
         return
       }
-      if (!res.ok) throw new Error(payload.detail || 'Garmin sync failed')
-      setGarminSessionExpired(false)
-      const count = payload.imported?.length ?? 0
+      if (!res.ok) throw new Error(payload.detail || `${displayName} sync failed`)
+      fetchProviders()
+
+      const importedCount = payload.imported?.length ?? 0
       const epochsCount = payload.epochs_upserted ?? 0
-      if (count > 0 || epochsCount > 0) {
-        toast.success(
-          'Garmin sync complete',
-          `${count} new activity/activities and ${epochsCount} 15-min epochs synced.`,
-        )
-        fetchWalks()
-        setLifestyleRefreshNonce((n) => n + 1)
-      } else {
-        toast.info('Garmin is up to date', 'No new activities or epochs found in this window.')
-      }
-    } catch (err) {
-      toast.error('Garmin sync failed', err.message || 'Check connection in Settings.')
-    } finally {
-      setSyncingGarmin(false)
-    }
-  }
-
-  const handleCarelinkSync = async () => {
-    setSyncingCarelink(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/carelink/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSyncRangeBody()),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'CareLink sync failed')
-      const count = payload.synced_walks?.length ?? 0
       const eventsCount = payload.events_upserted ?? 0
-      if (count > 0 || eventsCount > 0) {
-        toast.success(
-          'CareLink sync complete',
-          `${eventsCount} telemetry events synced and ${count} activity/activities updated.`,
-        )
+      const syncedWalksCount = payload.synced_walks?.length ?? 0
+      const parts = []
+      if (importedCount > 0) parts.push(`${importedCount} new activity/activities`)
+      if (epochsCount > 0) parts.push(`${epochsCount} 15-min epochs`)
+      if (eventsCount > 0) parts.push(`${eventsCount} telemetry events`)
+      if (syncedWalksCount > 0) parts.push(`${syncedWalksCount} activity overlay(s) updated`)
+
+      if (parts.length > 0) {
+        toast.success(`${displayName} sync complete`, `${parts.join(', ')} synced.`)
         fetchWalks()
         setLifestyleRefreshNonce((n) => n + 1)
       } else {
-        toast.info('CareLink is up to date', 'All activities and daily timelines already match.')
+        toast.info(`${displayName} is up to date`, 'No new records found in this window.')
       }
     } catch (err) {
-      toast.error('CareLink sync failed', err.message || 'Check CareLink token in Settings.')
+      toast.error(`${displayName} sync failed`, err.message || 'Check connection in Settings → Integrations.')
     } finally {
-      setSyncingCarelink(false)
-    }
-  }
-
-  const handleDexcomSync = async () => {
-    setSyncingDexcom(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/dexcom/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSyncRangeBody()),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Dexcom sync failed')
-      toast.success('Dexcom sync complete', `${payload.events_upserted ?? 0} CGM readings synced.`)
-      fetchWalks()
-      setLifestyleRefreshNonce((n) => n + 1)
-    } catch (err) {
-      toast.error('Dexcom sync failed', err.message || 'Check Dexcom Share credentials in Settings.')
-    } finally {
-      setSyncingDexcom(false)
+      setSyncingProviders((prev) => ({ ...prev, [providerId]: false }))
     }
   }
 
   const handleSyncAll = async () => {
-    const tasks = []
-    if (userSettings?.garmin_email && !garminSessionExpired) tasks.push(handleGarminSync())
-    if (userSettings?.carelink_email) tasks.push(handleCarelinkSync())
-    if (userSettings?.dexcom_username) tasks.push(handleDexcomSync())
-    await Promise.allSettled(tasks)
+    const activeProviders = providers.filter(
+      (p) => p.capabilities?.includes('cloud_sync') && p.status === 'connected',
+    )
+    await Promise.allSettled(activeProviders.map((p) => handleProviderSync(p.id)))
   }
 
   const handleLoginSuccess = (credentialResponse) => {
@@ -309,12 +283,14 @@ export default function App() {
     setIdToken(null)
     setUserProfile(null)
     setWalks([])
+    setProviders([])
     setSelectedWalkId(null)
     setReturnToMode(null)
     setShowSettings(false)
     setShowSyncDrawer(false)
     setImportDrawerMode(null)
     setUserSettings(null)
+    setReconnectProviderId(null)
   }
 
   const handleSaveSettings = async (updatedSettings) => {
@@ -378,24 +354,28 @@ export default function App() {
   }
 
   const openSettingsTab = (tab = 'clinical', options = {}) => {
-    setSettingsTab(tab)
-    setGarminReconnectPrompt(Boolean(options.reconnectGarmin))
+    const isLegacyProviderTab = ['garmin', 'carelink', 'dexcom'].includes(tab)
+    setSettingsTab(isLegacyProviderTab ? 'integrations' : tab)
+    setReconnectProviderId(options.reconnectProviderId || (isLegacyProviderTab ? tab : null))
     setShowSettings(true)
   }
 
-  const handleOpenGarminReconnect = () => {
+  const handleOpenProviderReconnect = (providerId) => {
     setShowSyncDrawer(false)
     setImportDrawerMode(null)
-    openSettingsTab('garmin', { reconnectGarmin: true })
+    openSettingsTab('integrations', { reconnectProviderId: providerId })
   }
 
   const isSettingsLoading = idToken && !userSettings
   const isRegistrationRequired = idToken && userSettings && userSettings.updated_at === null
   const isAuthenticatedDashboard = Boolean(idToken && !shareToken && !isSettingsLoading && !isRegistrationRequired)
-  const anySyncing = syncingGarmin || syncingCarelink || syncingDexcom
-  const hasConnectedProviders = Boolean(
-    userSettings?.garmin_email || userSettings?.carelink_email || userSettings?.dexcom_username,
+  const anySyncing = Object.values(syncingProviders).some(Boolean)
+  const expiredProviders = providers.filter((p) => p.status === 'expired')
+  const hasExpiredProviders = expiredProviders.length > 0
+  const hasConnectedProviders = providers.some(
+    (p) => p.capabilities?.includes('cloud_sync') && p.connected,
   )
+  const garminProvider = providers.find((p) => p.id === 'garmin')
 
   const userDisplayName = userProfile?.name || userProfile?.email || 'Account'
   const userInitial = String(userDisplayName).trim().charAt(0).toUpperCase() || 'W'
@@ -482,7 +462,7 @@ export default function App() {
                 <RefreshCw size={14} className={anySyncing ? 'icon-spin' : ''} />
                 <span className="hide-sm">{anySyncing ? 'Syncing' : 'Sync'}</span>
                 <span
-                  className={`sync-dot${garminSessionExpired ? ' sync-dot--warn' : hasConnectedProviders ? '' : ' sync-dot--idle'}`}
+                  className={`sync-dot${hasExpiredProviders ? ' sync-dot--warn' : hasConnectedProviders ? '' : ' sync-dot--idle'}`}
                 />
               </button>
             )}
@@ -641,7 +621,7 @@ export default function App() {
           </div>
         )}
 
-        {isAuthenticatedDashboard && garminSessionExpired && !showSettings && (
+        {isAuthenticatedDashboard && hasExpiredProviders && !showSettings && (
           <div
             role="status"
             style={{
@@ -661,12 +641,26 @@ export default function App() {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
               <AlertTriangle size={16} style={{ color: 'var(--status-warn)', flexShrink: 0 }} />
               <span>
-                <strong>Garmin Connect session expired.</strong> Reconnect to resume syncing workouts and 15-minute lifestyle epochs.
+                <strong>
+                  {expiredProviders.map((p) => p.display_name).join(', ')}{' '}
+                  {expiredProviders.length === 1 ? 'session expired.' : 'sessions expired.'}
+                </strong>{' '}
+                Reconnect to resume automatic syncing.
               </span>
             </span>
-            <button type="button" className="btn-primary" style={{ padding: '0.38rem 0.85rem', fontSize: '0.8rem' }} onClick={handleOpenGarminReconnect}>
-              Reconnect Garmin
-            </button>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              {expiredProviders.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '0.38rem 0.85rem', fontSize: '0.8rem' }}
+                  onClick={() => handleOpenProviderReconnect(p.id)}
+                >
+                  Reconnect {p.display_name}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -699,21 +693,22 @@ export default function App() {
         ) : showSettings ? (
           <UserSettings
             userSettings={userSettings}
+            providers={providers}
             onSave={handleSaveSettings}
             isRegistration={false}
             initialTab={settingsTab}
-            garminSessionExpired={garminSessionExpired}
-            autoOpenGarminReconnect={garminReconnectPrompt}
-            onGarminReconnected={() => {
-              setGarminSessionExpired(false)
-              setGarminReconnectPrompt(false)
+            reconnectProviderId={reconnectProviderId}
+            onProvidersChanged={() => {
+              setReconnectProviderId(null)
+              fetchProviders()
               fetchSettings()
               setLifestyleRefreshNonce((n) => n + 1)
             }}
             onBack={() => {
               setShowSettings(false)
-              setGarminReconnectPrompt(false)
+              setReconnectProviderId(null)
               fetchSettings()
+              fetchProviders()
             }}
             onDeleteAccount={handleDeleteAccount}
             apiFetch={apiFetch}
@@ -750,9 +745,12 @@ export default function App() {
             onTabChange={setLifestyleTab}
             onSelectWalk={(id) => handleOpenWalk(id, { fromLifestyle: true })}
             onOpenSettings={(tab) =>
-              tab === 'garmin' ? handleOpenGarminReconnect() : openSettingsTab(tab || 'clinical')
+              tab === 'garmin' ? handleOpenProviderReconnect('garmin') : openSettingsTab(tab || 'clinical')
             }
-            onGarminSessionExpired={() => setGarminSessionExpired(true)}
+            onGarminSessionExpired={() => {
+              fetchProviders()
+              fetchSettings()
+            }}
           />
         )}
       </main>
@@ -761,8 +759,7 @@ export default function App() {
       <SyncDrawer
         open={showSyncDrawer}
         onClose={() => setShowSyncDrawer(false)}
-        userSettings={userSettings}
-        garminSessionExpired={garminSessionExpired}
+        providers={providers}
         syncStartDate={syncStartDate}
         syncEndDate={syncEndDate}
         onStartDateChange={setSyncStartDate}
@@ -771,15 +768,11 @@ export default function App() {
           setSyncStartDate('')
           setSyncEndDate('')
         }}
-        syncingGarmin={syncingGarmin}
-        syncingCarelink={syncingCarelink}
-        syncingDexcom={syncingDexcom}
-        onSyncGarmin={handleGarminSync}
-        onSyncCarelink={handleCarelinkSync}
-        onSyncDexcom={handleDexcomSync}
+        syncingProviders={syncingProviders}
+        onSyncProvider={handleProviderSync}
         onSyncAll={handleSyncAll}
         onOpenSettings={openSettingsTab}
-        onReconnectGarmin={handleOpenGarminReconnect}
+        onReconnectProvider={handleOpenProviderReconnect}
       />
 
       <ImportDrawer
@@ -787,10 +780,14 @@ export default function App() {
         mode={importDrawerMode || 'exercise'}
         onClose={() => setImportDrawerMode(null)}
         apiFetch={apiFetch}
-        garminEmail={userSettings?.garmin_email}
-        garminSessionExpired={garminSessionExpired}
-        onGarminSessionExpired={() => setGarminSessionExpired(true)}
-        onReconnectGarmin={handleOpenGarminReconnect}
+        providers={providers}
+        garminEmail={garminProvider?.account_label || userSettings?.garmin_email}
+        garminSessionExpired={garminProvider?.status === 'expired'}
+        onGarminSessionExpired={() => {
+          fetchProviders()
+          fetchSettings()
+        }}
+        onReconnectGarmin={() => handleOpenProviderReconnect('garmin')}
         onUploaded={() => {
           fetchWalks()
           setLifestyleRefreshNonce((n) => n + 1)

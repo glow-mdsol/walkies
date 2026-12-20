@@ -207,6 +207,22 @@ def init_analytics_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_provider_coverage_user_date
                 ON provider_sync_coverage (user_sub, provider, local_date, status);
 
+            CREATE TABLE IF NOT EXISTS provider_connections (
+                user_sub TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'disconnected',
+                account_label TEXT,
+                config_json TEXT,
+                last_sync_at TEXT,
+                session_expired_at TEXT,
+                error_message TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_sub, provider_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_provider_connections_user
+                ON provider_connections (user_sub, status);
+
             CREATE TABLE IF NOT EXISTS system_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
@@ -1092,8 +1108,8 @@ def upsert_glycemic_events(user_sub: str, event_rows: list[dict]) -> int:
                 continue
             carb_grams = round(float(carb_grams), 1)
         pump_state = row.get("pump_state")
-        provider = str(row.get("source_provider") or "carelink").lower()
-        if provider not in ("carelink", "dexcom", "tandem", "manual"):
+        provider = str(row.get("source_provider") or "carelink").strip().lower()
+        if not provider or not all(ch.isalnum() or ch in ("_", "-") for ch in provider) or len(provider) > 48:
             provider = "manual"
         params.append(
             (
@@ -1281,6 +1297,8 @@ def delete_user_data(user_sub: str, walk_ids: list[str]) -> None:
         conn.execute("DELETE FROM daily_analytics WHERE user_sub = ?", (user_sub,))
         conn.execute("DELETE FROM share_links WHERE owner_sub = ?", (user_sub,))
         conn.execute("DELETE FROM system_logs WHERE user_sub = ?", (user_sub,))
+        conn.execute("DELETE FROM provider_connections WHERE user_sub = ?", (user_sub,))
+        conn.execute("DELETE FROM provider_sync_coverage WHERE user_sub = ?", (user_sub,))
         for walk_id in walk_ids:
             conn.execute("DELETE FROM walk_sources WHERE walk_id = ?", (walk_id,))
             conn.execute("DELETE FROM walk_analytics WHERE walk_id = ?", (walk_id,))
@@ -1672,3 +1690,161 @@ def get_missing_coverage_dates(
                 missing.append(d_str)
 
     return missing
+
+
+def _normalize_provider_connection_row(row: dict) -> dict:
+    item = dict(row)
+    raw_cfg = item.pop("config_json", None)
+    if raw_cfg:
+        try:
+            item["config"] = json.loads(raw_cfg) if isinstance(raw_cfg, str) else dict(raw_cfg)
+        except Exception:
+            item["config"] = {}
+    else:
+        item["config"] = {}
+    return item
+
+
+def get_provider_connection(user_sub: str, provider_id: str) -> dict | None:
+    """Retrieve a single tenant-isolated provider connection row."""
+    with analytics_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT user_sub, provider_id, status, account_label, config_json,
+                   last_sync_at, session_expired_at, error_message, updated_at
+            FROM provider_connections
+            WHERE user_sub = ? AND provider_id = ?
+            """,
+            (user_sub, provider_id),
+        ).fetchone()
+    if row is None:
+        return None
+    return _normalize_provider_connection_row(dict(row))
+
+
+def list_provider_connections(user_sub: str) -> dict[str, dict]:
+    """Return a dict of provider_id -> connection record for the given user."""
+    with analytics_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT user_sub, provider_id, status, account_label, config_json,
+                   last_sync_at, session_expired_at, error_message, updated_at
+            FROM provider_connections
+            WHERE user_sub = ?
+            """,
+            (user_sub,),
+        ).fetchall()
+    return {row["provider_id"]: _normalize_provider_connection_row(dict(row)) for row in rows}
+
+
+def upsert_provider_connection(
+    user_sub: str,
+    provider_id: str,
+    *,
+    status: str,
+    account_label: str | None = None,
+    config: dict | None = None,
+    last_sync_at: str | None = None,
+    session_expired_at: str | None = None,
+    error_message: str | None = None,
+    preserve_last_sync: bool = True,
+) -> dict:
+    """Insert or update a tenant-scoped provider connection state."""
+    existing = get_provider_connection(user_sub, provider_id) or {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    effective_last_sync = last_sync_at if last_sync_at is not None else (existing.get("last_sync_at") if preserve_last_sync else None)
+    effective_config = config if config is not None else (existing.get("config") or {})
+    effective_label = account_label if account_label is not None else existing.get("account_label")
+    cfg_json = json.dumps(effective_config) if effective_config else None
+
+    with analytics_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO provider_connections (
+                user_sub, provider_id, status, account_label, config_json,
+                last_sync_at, session_expired_at, error_message, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_sub, provider_id) DO UPDATE SET
+                status = excluded.status,
+                account_label = excluded.account_label,
+                config_json = excluded.config_json,
+                last_sync_at = excluded.last_sync_at,
+                session_expired_at = excluded.session_expired_at,
+                error_message = excluded.error_message,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_sub,
+                provider_id,
+                status,
+                effective_label,
+                cfg_json,
+                effective_last_sync,
+                session_expired_at,
+                error_message,
+                now_iso,
+            ),
+        )
+    return {
+        "user_sub": user_sub,
+        "provider_id": provider_id,
+        "status": status,
+        "account_label": effective_label,
+        "config": effective_config,
+        "last_sync_at": effective_last_sync,
+        "session_expired_at": session_expired_at,
+        "error_message": error_message,
+        "updated_at": now_iso,
+    }
+
+
+def mark_provider_connection_expired(
+    user_sub: str,
+    provider_id: str,
+    *,
+    reason: str = "Session expired",
+    account_label: str | None = None,
+) -> dict:
+    """Persist expired session status for a user's provider connection."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    return upsert_provider_connection(
+        user_sub,
+        provider_id,
+        status="expired",
+        account_label=account_label,
+        session_expired_at=now_iso,
+        error_message=str(reason)[:500],
+    )
+
+
+def clear_provider_connection(user_sub: str, provider_id: str) -> None:
+    """Reset a user's provider connection back to disconnected."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with analytics_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO provider_connections (
+                user_sub, provider_id, status, account_label, config_json,
+                last_sync_at, session_expired_at, error_message, updated_at
+            )
+            VALUES (?, ?, 'disconnected', NULL, NULL, NULL, NULL, NULL, ?)
+            ON CONFLICT(user_sub, provider_id) DO UPDATE SET
+                status = 'disconnected',
+                account_label = NULL,
+                config_json = NULL,
+                session_expired_at = NULL,
+                error_message = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (user_sub, provider_id, now_iso),
+        )
+
+
+def clear_provider_error_cooldowns(user_sub: str, provider_id: str) -> None:
+    """Clear error cooldown entries for a provider (typically after fresh reconnect)."""
+    with analytics_conn() as conn:
+        conn.execute(
+            "DELETE FROM provider_sync_coverage WHERE user_sub = ? AND provider = ? AND status = 'error'",
+            (user_sub, provider_id),
+        )

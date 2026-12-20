@@ -6,16 +6,23 @@ import { useToast } from '../context/ToastContext'
 
 const today = () => new Date().toISOString().slice(0, 10)
 
+const FALLBACK_CSV_PROVIDERS = [
+  { id: 'carelink', display_name: 'Medtronic CareLink' },
+  { id: 'dexcom', display_name: 'Dexcom Clarity' },
+  { id: 'tandem', display_name: 'Tandem t:connect' },
+]
+
 /**
  * Mode-scoped Upload/Import form:
  * - scope="exercise": Garmin activity picker + Manual FIT/GPX/CSV workout upload
- * - scope="lifestyle": Multi-provider 24h CGM / Pump CSV importer (CareLink, Dexcom Clarity, Tandem)
+ * - scope="lifestyle": Multi-provider 24h CGM / Pump CSV importer driven by provider manifests
  */
 export default function UploadForm({
   onUploaded,
   apiFetch,
-  garminEmail,
-  garminSessionExpired = false,
+  providers = [],
+  garminEmail: garminEmailProp,
+  garminSessionExpired: garminSessionExpiredProp = false,
   onGarminSessionExpired,
   onReconnectGarmin,
   scope = 'exercise',
@@ -23,6 +30,13 @@ export default function UploadForm({
   onOpenSettings,
 }) {
   const toast = useToast()
+  const garminProvider = providers.find((p) => p.id === 'garmin')
+  const garminEmail = garminProvider?.account_label || garminEmailProp
+  const garminSessionExpired = garminProvider
+    ? garminProvider.status === 'expired'
+    : Boolean(garminSessionExpiredProp)
+  const csvProviders = providers.filter((p) => p.capabilities?.includes('csv_import'))
+  const csvProviderOptions = csvProviders.length > 0 ? csvProviders : FALLBACK_CSV_PROVIDERS
   const [mode, setMode] = useState(() => {
     if (scope === 'lifestyle') return 'telemetry'
     return garminEmail ? 'garmin' : 'manual'
@@ -341,10 +355,14 @@ export default function UploadForm({
                 onChange={(e) => setTelemetryProvider(e.target.value)}
                 style={{ width: '100%' }}
               >
-                <option value="auto">Auto-Detect (CareLink, Dexcom Clarity, or Tandem t:connect)</option>
-                <option value="carelink">Medtronic CareLink CSV</option>
-                <option value="dexcom">Dexcom Clarity CSV (mg/dL or mmol/L)</option>
-                <option value="tandem">Tandem t:connect CSV</option>
+                <option value="auto">
+                  Auto-Detect ({csvProviderOptions.map((p) => p.display_name).join(', ')})
+                </option>
+                {csvProviderOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.display_name} CSV
+                  </option>
+                ))}
               </select>
             </div>
 

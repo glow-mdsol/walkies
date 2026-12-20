@@ -1,9 +1,8 @@
 import { useState, useEffect } from 'react'
-import { AlertTriangle, ArrowLeft, Shield, User } from 'lucide-react'
+import { ArrowLeft, FileSpreadsheet, Shield, User } from 'lucide-react'
 import SystemLogsSection from './SystemLogsSection'
-import DexcomSyncModal from './DexcomSyncModal'
+import ProviderIntegrationCard from './ProviderIntegrationCard'
 import { mmolToDisplay, displayToMmol } from '../utils/glucoseUnits'
-import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
 
 export const DEFAULT_USER_SETTINGS = {
@@ -161,17 +160,22 @@ function FieldRow({ label, hint, children }) {
   )
 }
 
+function normalizeSettingsTab(tab) {
+  if (['garmin', 'carelink', 'dexcom'].includes(tab)) return 'integrations'
+  return tab || 'clinical'
+}
+
 export default function UserSettings({
   userSettings,
+  providers = [],
   onSave,
   isRegistration,
   onBack,
   onDeleteAccount,
   apiFetch,
   initialTab = 'clinical',
-  garminSessionExpired = false,
-  autoOpenGarminReconnect = false,
-  onGarminReconnected,
+  reconnectProviderId = null,
+  onProvidersChanged,
 }) {
   const [form, setForm] = useState(() => {
     if (userSettings && userSettings.updated_at) {
@@ -212,7 +216,6 @@ export default function UserSettings({
     return { ...DEFAULT_USER_SETTINGS }
   })
   
-  const toast = useToast()
   const confirm = useConfirm()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
@@ -220,7 +223,11 @@ export default function UserSettings({
 
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [deleteError, setDeleteError] = useState(null)
-  const [activeTab, setActiveTab] = useState(initialTab)
+  const [activeTab, setActiveTab] = useState(() => normalizeSettingsTab(initialTab))
+
+  useEffect(() => {
+    setActiveTab(normalizeSettingsTab(initialTab))
+  }, [initialTab])
 
   const handleDeleteAccount = async () => {
     const ok = await confirm({
@@ -329,180 +336,9 @@ export default function UserSettings({
     }
   }
 
-  const isGarminExpired = Boolean(
-    garminSessionExpired || userSettings?.garmin_session_expired || userSettings?.garmin_session_status === 'expired',
-  )
-  const [garminEmailInput, setGarminEmailInput] = useState(() => form.garmin_email || '')
-  const [garminPasswordInput, setGarminPasswordInput] = useState('')
-  const [garminMfaCode, setGarminMfaCode] = useState('')
-  const [garminStatus, setGarminStatus] = useState(() => {
-    if (!form.garmin_email) return 'idle'
-    if (autoOpenGarminReconnect) return 'reconnecting'
-    if (isGarminExpired) return 'expired'
-    return 'connected'
-  })
-  const [garminError, setGarminError] = useState(null)
-
-  const [carelinkFile, setCarelinkFile] = useState(null)
-  const [carelinkStatus, setCarelinkStatus] = useState(() => form.carelink_email ? 'connected' : 'idle')
-  const [carelinkError, setCarelinkError] = useState(null)
-  const [uploadingCarelink, setUploadingCarelink] = useState(false)
-
-  useEffect(() => {
-    if (!form.garmin_email) {
-      setGarminStatus('idle')
-      return
-    }
-    setGarminEmailInput((prev) => prev || form.garmin_email)
-    setGarminStatus((curr) => {
-      if (curr === 'connecting' || curr === 'mfa_required' || curr === 'reconnecting') return curr
-      if (autoOpenGarminReconnect) return 'reconnecting'
-      return isGarminExpired ? 'expired' : 'connected'
-    })
-  }, [form.garmin_email, isGarminExpired, autoOpenGarminReconnect])
-
-  useEffect(() => {
-    if (form.carelink_email) {
-      setCarelinkStatus('connected')
-    } else {
-      setCarelinkStatus('idle')
-    }
-  }, [form.carelink_email])
-
-  const handleCarelinkUpload = async (e) => {
-    e.preventDefault()
-    if (!carelinkFile) return
-    setUploadingCarelink(true)
-    setCarelinkError(null)
-    const formData = new FormData()
-    formData.append('file', carelinkFile)
-    try {
-      const res = await apiFetch('/api/carelink/upload-token', {
-        method: 'POST',
-        body: formData,
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Upload failed')
-
-      setCarelinkStatus('connected')
-      updateRoot('carelink_email', payload.username)
-      toast.success('Connected to CareLink', `Signed in as ${payload.username}`)
-    } catch (err) {
-      setCarelinkStatus('error')
-      setCarelinkError(err.message)
-    } finally {
-      setUploadingCarelink(false)
-    }
-  }
-
-  const handleCarelinkDisconnect = async () => {
-    const ok = await confirm({
-      title: 'Disconnect Medtronic CareLink?',
-      description: 'This deletes your stored CareLink session tokens. Existing imported data remains intact.',
-      confirmLabel: 'Disconnect CareLink',
-      tone: 'danger',
-    })
-    if (!ok) return
-    try {
-      const updatedSettings = { ...form, carelink_email: null }
-      const res = await apiFetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedSettings),
-      })
-      if (!res.ok) throw new Error('Failed to disconnect settings')
-      setCarelinkStatus('idle')
-      setCarelinkFile(null)
-      updateRoot('carelink_email', null)
-      toast.info('Disconnected from CareLink')
-    } catch (err) {
-      toast.error('Disconnect failed', err.message)
-    }
-  }
-
-  const handleGarminConnect = async (e) => {
-    e.preventDefault()
-    if (!garminEmailInput || !garminPasswordInput) return
-    setGarminStatus('connecting')
-    setGarminError(null)
-    try {
-      const res = await apiFetch('/api/garmin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: garminEmailInput, password: garminPasswordInput })
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'Connection failed')
-
-      if (payload.status === 'mfa_required') {
-        setGarminStatus('mfa_required')
-      } else {
-        setGarminStatus('connected')
-        setGarminPasswordInput('')
-        setGarminMfaCode('')
-        updateRoot('garmin_email', garminEmailInput)
-        onGarminReconnected?.()
-        toast.success('Connected to Garmin Connect', 'Fresh session established.')
-      }
-    } catch (err) {
-      setGarminStatus(form.garmin_email ? 'reconnecting' : 'error')
-      setGarminError(err.message)
-    }
-  }
-
-  const handleGarminMfaSubmit = async (e) => {
-    e.preventDefault()
-    if (!garminMfaCode) return
-    setGarminStatus('connecting')
-    setGarminError(null)
-    try {
-      const res = await apiFetch('/api/garmin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: garminEmailInput, mfa_code: garminMfaCode })
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(payload.detail || 'MFA validation failed')
-
-      setGarminStatus('connected')
-      setGarminPasswordInput('')
-      setGarminMfaCode('')
-      updateRoot('garmin_email', garminEmailInput)
-      onGarminReconnected?.()
-      toast.success('Connected to Garmin Connect', 'Two-factor session established.')
-    } catch (err) {
-      setGarminStatus('mfa_required')
-      setGarminError(err.message)
-    }
-  }
-
-  const handleGarminDisconnect = async () => {
-    const ok = await confirm({
-      title: 'Disconnect Garmin Connect?',
-      description: 'This deletes your cached Garmin OAuth tokens. Previously imported activities remain in your library.',
-      confirmLabel: 'Disconnect Garmin',
-      tone: 'danger',
-    })
-    if (!ok) return
-    try {
-      const updatedSettings = { ...form, garmin_email: null }
-      const res = await apiFetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedSettings),
-      })
-      if (!res.ok) throw new Error('Failed to disconnect settings')
-      setGarminStatus('idle')
-      setGarminEmailInput('')
-      setGarminPasswordInput('')
-      setGarminMfaCode('')
-      updateRoot('garmin_email', null)
-      onGarminReconnected?.()
-      toast.info('Disconnected from Garmin Connect')
-    } catch (err) {
-      toast.error('Disconnect failed', err.message)
-    }
-  }
+  const interactiveProviders = providers.filter((p) => p.auth_flow !== 'csv_only')
+  const csvProviders = providers.filter((p) => p.capabilities?.includes('csv_import'))
+  const hasExpiredProvider = providers.some((p) => p.status === 'expired')
 
   // Pharmacokinetic preview metrics
   const profile = form.insulin_profile || DEFAULT_USER_SETTINGS.insulin_profile
@@ -537,25 +373,13 @@ export default function UserSettings({
           Clinical &amp; Physiology
         </button>
         <button
-          className={`home-tab${activeTab === 'garmin' ? ' home-tab--active' : ''}`}
-          onClick={() => setActiveTab('garmin')}
+          className={`home-tab${activeTab === 'integrations' ? ' home-tab--active' : ''}`}
+          onClick={() => setActiveTab('integrations')}
           type="button"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
         >
-          Garmin Sync
-        </button>
-        <button
-          className={`home-tab${activeTab === 'carelink' ? ' home-tab--active' : ''}`}
-          onClick={() => setActiveTab('carelink')}
-          type="button"
-        >
-          CareLink Sync
-        </button>
-        <button
-          className={`home-tab${activeTab === 'dexcom' ? ' home-tab--active' : ''}`}
-          onClick={() => setActiveTab('dexcom')}
-          type="button"
-        >
-          Dexcom Sync
+          <span>Integrations</span>
+          {hasExpiredProvider && <span className="sync-dot sync-dot--warn" aria-label="Session expired" />}
         </button>
         <button
           className={`home-tab${activeTab === 'logs' ? ' home-tab--active' : ''}`}
@@ -1038,349 +862,107 @@ export default function UserSettings({
           </>
         )}
 
-        {activeTab === 'garmin' && (
-          <div style={{ padding: '0.5rem 0' }}>
-            <p className="hint" style={{ marginBottom: '1.5rem' }}>
-              Link your Garmin account to automatically sync all recorded exercise activities (walks, hikes, runs, rides, strength, HIIT, indoor sessions) and 15-minute intraday wellness epochs. Credentials are only used in-memory during sync setup and never stored in the database.
+        {activeTab === 'integrations' && (
+          <div style={{ padding: '0.35rem 0', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <p className="hint" style={{ margin: 0 }}>
+              Connect wearable, CGM, and insulin pump providers. Each integration uses a uniform session lifecycle with automatic expiry detection and one-click reconnection.
             </p>
 
-            {garminStatus === 'connected' ? (
-              <div
-                className="setup-preview"
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '0.75rem',
-                  margin: '0.5rem 0 1.5rem',
-                  padding: '0.85rem 1.1rem',
-                  background: 'var(--status-ok-bg)',
-                  borderColor: 'var(--status-ok-border)',
-                }}
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
-                  <span className="setup-preview-label" style={{ color: 'var(--status-ok)' }}>Connected</span>
-                  <span style={{ fontSize: '0.9rem', color: 'var(--text)' }}>
-                    Account: <strong>{form.garmin_email}</strong>
-                  </span>
-                </div>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <button
-                    className="btn-secondary"
-                    type="button"
-                    onClick={() => {
-                      setGarminEmailInput(form.garmin_email || '')
-                      setGarminPasswordInput('')
-                      setGarminError(null)
-                      setGarminStatus('reconnecting')
-                    }}
-                  >
-                    Reconnect
-                  </button>
-                  <button className="btn-danger" type="button" onClick={handleGarminDisconnect}>
-                    Disconnect Account
-                  </button>
-                </div>
+            {interactiveProviders.length === 0 ? (
+              <div className="empty" style={{ padding: '1.25rem' }}>
+                Loading available integrations…
               </div>
-            ) : garminStatus === 'expired' ? (
+            ) : (
+              interactiveProviders.map((provider) => (
+                <ProviderIntegrationCard
+                  key={provider.id}
+                  provider={provider}
+                  apiFetch={apiFetch}
+                  autoOpenReconnect={reconnectProviderId === provider.id}
+                  onChanged={() => onProvidersChanged?.()}
+                  extraContent={
+                    provider.id === 'garmin' ? (
+                      <div style={{ marginTop: '0.5rem', paddingTop: '0.95rem', borderTop: '1px solid var(--border)' }}>
+                        <h4 style={{ fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.45rem' }}>Auto-Fetch Automation</h4>
+                        <p className="hint" style={{ marginBottom: '0.85rem' }}>
+                          Automatically retrieve missing historical 15-minute epochs and workouts when browsing dates in the daily timeline.
+                        </p>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', maxWidth: '480px' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', cursor: 'pointer', fontSize: '0.88rem' }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(form.auto_fetch_garmin)}
+                              onChange={(e) => updateRoot('auto_fetch_garmin', e.target.checked)}
+                              style={{ width: '1.05rem', height: '1.05rem', cursor: 'pointer' }}
+                            />
+                            <span>Auto-fetch historical Garmin data on view</span>
+                          </label>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                            <label style={{ fontSize: '0.83rem', color: 'var(--text-muted)' }}>
+                              Maximum Lookback Window (days)
+                            </label>
+                            <input
+                              type="number"
+                              className="setup-text-input"
+                              min={1}
+                              max={90}
+                              value={form.max_auto_fetch_days || 30}
+                              onChange={(e) => {
+                                const v = parseInt(e.target.value, 10)
+                                updateRoot('max_auto_fetch_days', isNaN(v) ? 30 : Math.min(Math.max(1, v), 90))
+                              }}
+                              style={{ maxWidth: '120px' }}
+                            />
+                            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                              Historical auto-fetch queries are clamped to at most {form.max_auto_fetch_days || 30} days (1–90).
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                            <button className="btn-primary" type="button" onClick={handleSave} disabled={saving} style={{ padding: '0.45rem 1rem' }}>
+                              {saving ? 'Saving…' : 'Save Auto-Fetch Settings'}
+                            </button>
+                            {saved && <span className="msg-ok">Settings saved.</span>}
+                            {error && <span className="msg-error" style={{ color: 'var(--status-danger)' }}>{error}</span>}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null
+                  }
+                />
+              ))
+            )}
+
+            {csvProviders.length > 0 && (
               <div
                 style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '0.85rem',
-                  margin: '0.5rem 0 1.5rem',
-                  padding: '0.95rem 1.15rem',
+                  padding: '0.9rem 1.05rem',
                   borderRadius: 'var(--radius-lg)',
-                  background: 'var(--status-warn-bg)',
-                  border: '1px solid var(--status-warn-border)',
+                  background: 'var(--surface-tint)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.45rem',
                 }}
               >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                  <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--status-warn)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                    <AlertTriangle size={15} />
-                    <span>Session Expired</span>
-                  </span>
-                  <span style={{ fontSize: '0.86rem', color: 'var(--text)' }}>
-                    Your Garmin Connect session for <strong>{form.garmin_email}</strong> has expired. Re-enter your credentials to refresh tokens without losing any data.
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: 'var(--text)' }}>
+                  <FileSpreadsheet size={15} style={{ color: 'var(--lifestyle-accent)' }} />
+                  <span>Supported CSV Import Formats</span>
                 </div>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <button
-                    className="btn-primary"
-                    type="button"
-                    onClick={() => {
-                      setGarminEmailInput(form.garmin_email || '')
-                      setGarminPasswordInput('')
-                      setGarminError(null)
-                      setGarminStatus('reconnecting')
-                    }}
-                  >
-                    Reconnect Garmin
-                  </button>
-                  <button className="btn-danger" type="button" onClick={handleGarminDisconnect}>
-                    Disconnect
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div style={{ marginBottom: '1.5rem' }}>
-                {form.garmin_email && garminStatus !== 'mfa_required' && (
-                  <div
-                    style={{
-                      marginBottom: '0.9rem',
-                      padding: '0.7rem 0.9rem',
-                      borderRadius: 'var(--radius)',
-                      background: isGarminExpired ? 'var(--status-warn-bg)' : 'var(--status-info-bg)',
-                      border: `1px solid ${isGarminExpired ? 'var(--status-warn-border)' : 'var(--status-info-border)'}`,
-                      color: 'var(--text)',
-                      fontSize: '0.84rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.6rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span>
-                      <strong>{isGarminExpired ? 'Reconnect Expired Session:' : 'Refresh Garmin Session:'}</strong>{' '}
-                      Sign in again to replace cached OAuth tokens for <strong>{form.garmin_email}</strong>.
+                <p className="hint" style={{ margin: 0 }}>
+                  Import CSV exports directly from <strong>Lifestyle → Import CGM CSV</strong> with automatic format detection:
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.2rem' }}>
+                  {csvProviders.map((p) => (
+                    <span key={p.id} className="badge-pill">
+                      {p.display_name}
                     </span>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{ padding: '0.24rem 0.6rem', fontSize: '0.76rem' }}
-                      onClick={() => {
-                        setGarminError(null)
-                        setGarminStatus(isGarminExpired ? 'expired' : 'connected')
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-                {garminStatus === 'mfa_required' ? (
-                  <form onSubmit={handleGarminMfaSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', maxWidth: '380px' }}>
-                    <div style={{ padding: '0.65rem 0.85rem', background: 'var(--status-info-bg)', border: '1px solid var(--status-info-border)', borderRadius: 'var(--radius)', color: 'var(--status-info)', fontSize: '0.85rem' }}>
-                      <strong>Two-Factor Authentication:</strong> A verification code was sent by Garmin to your email or authenticator. Please enter it below.
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                      <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Verification Code</label>
-                      <input
-                        type="text"
-                        className="setup-text-input"
-                        placeholder="e.g. 123456"
-                        value={garminMfaCode}
-                        onChange={(e) => setGarminMfaCode(e.target.value)}
-                        autoFocus
-                        required
-                      />
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
-                      <button className="btn-primary" type="submit" disabled={garminStatus === 'connecting'} style={{ padding: '0.5rem 1rem' }}>
-                        {garminStatus === 'connecting' ? 'Verifying Code...' : 'Submit Verification Code'}
-                      </button>
-                      <button
-                        className="btn-secondary"
-                        type="button"
-                        onClick={() => {
-                          setGarminStatus(form.garmin_email ? 'reconnecting' : 'idle')
-                          setGarminError(null)
-                          setGarminMfaCode('')
-                        }}
-                        style={{ padding: '0.5rem 1rem' }}
-                      >
-                        ← Back to Login
-                      </button>
-                    </div>
-                    {garminError && (
-                      <div style={{ marginTop: '0.5rem', padding: '0.65rem 0.85rem', background: 'var(--status-danger-bg)', border: '1px solid var(--status-danger-border)', borderRadius: 'var(--radius)', color: 'var(--status-danger)', fontSize: '0.85rem' }}>
-                        {garminError}
-                      </div>
-                    )}
-                  </form>
-                ) : (
-                  <form onSubmit={handleGarminConnect} style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '380px' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                      <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Garmin Email Address</label>
-                      <input
-                        type="email"
-                        className="setup-text-input"
-                        placeholder="e.g. you@example.com"
-                        value={garminEmailInput}
-                        onChange={(e) => {
-                          setGarminEmailInput(e.target.value)
-                          if (garminError) setGarminError(null)
-                        }}
-                        required
-                      />
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                      <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Garmin Password</label>
-                      <input
-                        type="password"
-                        className="setup-text-input"
-                        placeholder="Enter password"
-                        value={garminPasswordInput}
-                        onChange={(e) => {
-                          setGarminPasswordInput(e.target.value)
-                          if (garminError) setGarminError(null)
-                        }}
-                        required
-                      />
-                    </div>
-                    <button className="btn-primary" type="submit" disabled={garminStatus === 'connecting'} style={{ alignSelf: 'flex-start', padding: '0.55rem 1.2rem' }}>
-                      {garminStatus === 'connecting'
-                        ? 'Connecting to Garmin…'
-                        : form.garmin_email
-                          ? 'Reconnect Garmin Account'
-                          : 'Connect Garmin Account'}
-                    </button>
-
-                    {garminError && (
-                      <div style={{
-                        marginTop: '0.25rem',
-                        padding: '0.75rem 1rem',
-                        background: 'var(--status-danger-bg)',
-                        border: '1px solid var(--status-danger-border)',
-                        borderRadius: 'var(--radius)',
-                        color: 'var(--status-danger)',
-                        fontSize: '0.86rem',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.5rem'
-                      }}>
-                        <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-                        <span>{garminError}</span>
-                      </div>
-                    )}
-                  </form>
-                )}
+                  ))}
+                </div>
               </div>
             )}
-
-            <div style={{ marginTop: '1.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border)' }}>
-              <h4 style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '0.75rem' }}>Auto-Fetch Automation</h4>
-              <p className="hint" style={{ marginBottom: '1rem' }}>
-                Automatically retrieve missing historical 15-minute epochs and workouts when browsing dates in the daily timeline.
-              </p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '480px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', cursor: 'pointer', fontSize: '0.9rem' }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(form.auto_fetch_garmin)}
-                    onChange={(e) => updateRoot('auto_fetch_garmin', e.target.checked)}
-                    style={{ width: '1.1rem', height: '1.1rem', cursor: 'pointer' }}
-                  />
-                  <span>Auto-fetch historical Garmin data on view</span>
-                </label>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                  <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Maximum Lookback Window (days)
-                  </label>
-                  <input
-                    type="number"
-                    className="setup-text-input"
-                    min={1}
-                    max={90}
-                    value={form.max_auto_fetch_days || 30}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10)
-                      updateRoot('max_auto_fetch_days', isNaN(v) ? 30 : Math.min(Math.max(1, v), 90))
-                    }}
-                    style={{ maxWidth: '120px' }}
-                  />
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                    Historical auto-fetch queries are clamped to at most {form.max_auto_fetch_days || 30} days (1–90).
-                  </span>
-                </div>
-
-                <div style={{ marginTop: '0.5rem' }}>
-                  <button className="btn-primary" type="button" onClick={handleSave} disabled={saving} style={{ padding: '0.5rem 1.2rem' }}>
-                    {saving ? 'Saving...' : 'Save Garmin Settings'}
-                  </button>
-                  {saved && <span className="msg-ok" style={{ marginLeft: '1rem' }}>Settings saved.</span>}
-                  {error && <span className="msg-error" style={{ marginLeft: '1rem', color: '#be2f2f' }}>{error}</span>}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'carelink' && (
-          <div style={{ padding: '0.5rem 0' }}>
-            <p className="hint" style={{ marginBottom: '1.5rem' }}>
-              Link your Medtronic CareLink account by uploading your <code>logindata.json</code> token file. This file can be generated locally using the CLI login script.
-            </p>
-
-            {carelinkStatus === 'connected' ? (
-              <div className="setup-preview" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0.5rem 0 1.5rem', padding: '0.85rem 1.1rem' }}>
-                <div>
-                  <span className="setup-preview-label" style={{ color: 'var(--primary)' }}>Connected</span>
-                  <span style={{ fontSize: '0.9rem' }}>Account: <strong>{form.carelink_email}</strong></span>
-                </div>
-                <button className="btn-secondary" type="button" onClick={handleCarelinkDisconnect} style={{ color: '#be2f2f', borderColor: 'rgba(190, 47, 47, 0.4)', padding: '0.45rem 1rem' }}>
-                  Disconnect Account
-                </button>
-              </div>
-            ) : (
-              <div style={{ marginBottom: '1.5rem' }}>
-                <form onSubmit={handleCarelinkUpload} style={{ display: 'flex', flexDirection: 'column', gap: '1rem', maxWidth: '400px' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                    <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Upload logindata.json</label>
-                    <input
-                      type="file"
-                      accept=".json"
-                      onChange={(e) => setCarelinkFile(e.target.files[0])}
-                      style={{ padding: '0.35rem 0' }}
-                      required
-                    />
-                  </div>
-                  <button className="btn-primary" type="submit" disabled={uploadingCarelink} style={{ alignSelf: 'flex-start', padding: '0.55rem 1.2rem' }}>
-                    {uploadingCarelink ? 'Connecting to CareLink...' : 'Upload & Connect'}
-                  </button>
-                </form>
-
-                {carelinkStatus === 'error' && carelinkError && (
-                  <p className="msg-error" style={{ marginTop: '0.75rem' }}>
-                    {carelinkError}
-                  </p>
-                )}
-
-                <section style={{ marginTop: '2rem', borderTop: '1px dashed var(--border-muted)', paddingTop: '1.5rem' }}>
-                  <h4 style={{ fontSize: '0.9rem', color: 'var(--text-normal)', marginBottom: '0.5rem' }}>How to generate logindata.json:</h4>
-                  <ol style={{ fontSize: '0.85rem', color: 'var(--text-muted)', paddingLeft: '1.2rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                    <li>Clone the community API script locally: <code>git clone https://github.com/ondrej1024/carelink-python-client.git</code></li>
-                    <li>Install its python prerequisites: <code>pip install selenium-wire requests curlify</code></li>
-                    <li>Run <code>python carelink_carepartner_api_login.py</code> (or add <code>--us</code> for US accounts).</li>
-                    <li>Follow the browser automation window to sign in and solve any reCAPTCHA.</li>
-                    <li>This creates <code>logindata.json</code> in that folder. Select and upload it here!</li>
-                  </ol>
-                </section>
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'dexcom' && (
-          <div style={{ padding: '0.5rem 0' }}>
-            <p className="hint" style={{ marginBottom: '1rem' }}>
-              Connect your Dexcom Share account (US or International / Outside US) for direct cloud CGM synchronization across both daily 24-hour views and GPS walks.
-            </p>
-            <DexcomSyncModal
-              apiFetch={apiFetch}
-              currentUsername={form.dexcom_username || ''}
-              currentRegion={form.dexcom_region || 'ous'}
-              onConnected={(payload) => {
-                updateRoot('dexcom_username', payload.username)
-                updateRoot('dexcom_region', payload.region)
-                updateRoot('cgm_provider', 'dexcom')
-              }}
-            />
           </div>
         )}
 
