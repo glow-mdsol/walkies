@@ -26,53 +26,63 @@ The platform aligns and visualizes both **per-activity performance metrics** (he
 
 ## Screenshots
 
-### Walk Library & Dashboard
+Walkies separates **Exercise** (workout-focused analytics in emerald) and **Lifestyle** (24-hour & multi-day glycemic correlation in indigo) via a top-level mode switcher, with full **Light** and **Dark** theme support.
 
-![Walkies walk list](img/walks.png)
+### Exercise Mode — Multi-Sport Activity Library
 
-*The landing dashboard provides secure access, walk library browsing, route comparisons, activity rating, and file management.*
+![Walkies multi-sport activity library](img/walks.png)
 
----
-
-### Comprehensive Analysis Overview
-
-![Walkies analysis overview](img/analysis.png)
-
-*The main analysis view correlates activity metrics, altitude, heart rate, and glycemic response against route distance.*
+*Browse outdoor and indoor multi-sport activities (hiking, running, strength/resistance, cycling, and more) with sport and physiological modality filters, cumulative KPIs, slide-over provider sync, and one-click activity import.*
 
 ---
 
-### Glucose, Basal Delivery & Active Insulin
+### Activity Overview & Interactive HR-Zone Route Map
 
-![Walkies glucose and insulin chart](img/alt_insulin.png)
+![Walkies activity analysis overview and map](img/analysis.png)
 
-*Combines CGM sensor glucose, automated/manual basal deliveries, bolus events, and active bolus decay (IOB) across the duration of the walk.*
+*Correlates distance, duration, pace, cadence, heart rate, and weather strain with an interactive Leaflet GPS map shaded by personalized `%HRR` effort zones and hourly progress markers.*
+
+---
+
+### Glucose, Basal Delivery, SmartGuard & Active Insulin (IOB)
+
+![Walkies glucose, SmartGuard, and active insulin chart](img/alt_insulin.png)
+
+*Aligns CGM sensor glucose, automated/manual basal deliveries, bolus spikes, pharmacokinetic active insulin decay (driven by your active insulin profile), and SmartGuard predicted-low suspend/resume markers along the session.*
 
 ---
 
 ### Stress & Aerobic Decoupling
 
-![Walkies stress chart](img/stress.png)
+![Walkies stress and aerobic decoupling charts](img/stress.png)
 
-*Compares observed heart rate against expected heart rate heuristics to detect physiological strain and cardiac drift.*
-
----
-
-### Interactive Map View
-
-![Walkies map view](img/map.png)
-
-*Displays the GPS route colored by heart rate intensity, with milestone and hourly progress markers.*
+*Compares observed heart rate against expected heart rate heuristics to detect cardiac drift, physiological strain, and multi-session decoupling trends.*
 
 ---
 
-## Insulin Profiles & Kinetics
+### Lifestyle Mode — 24-Hour Daily Timeline (Dark Mode)
 
-Walkies includes a configurable insulin profile system to accurately model active insulin on board (IOB) decay rather than relying on generic fixed durations.
+![Walkies 24-hour lifestyle daily timeline in dark mode](img/lifestyle_daily.png)
 
-### Profile Configuration & Clinical Templates
+*Combines 15-minute Garmin intraday step/activity epochs with 24-hour CGM traces, meal boluses, pharmacokinetic IOB curves, resting HR, and Time in Range (`%TIR`) KPIs.*
 
-![Walkies insulin profile setup](img/insulin_prof.png)
+---
+
+### Lifestyle Mode — Multi-Day Living Trends
+
+![Walkies 14-day lifestyle trends dashboard](img/lifestyle_trends.png)
+
+*Tracks rolling 7-, 14-, and 30-day step volume against daily Time in Range (`%TIR`), mean glucose, and active-step glycemic sensitivity.*
+
+---
+
+## Clinical Profiles, Insulin Kinetics & Modular Integrations
+
+Walkies includes a configurable clinical and physiological profile system (ACSM Karvonen `%HRR` zones + weight-based recovery targets) alongside pharmacokinetic insulin templates to model active insulin on board (IOB) accurately.
+
+### Rapid-Acting Insulin Kinetics & `%HRR` Physiology Setup
+
+![Walkies clinical and insulin profile setup](img/insulin_prof.png)
 
 Predefined clinical kinetic templates are included for common insulin analogs:
 - **Fiasp** (Ultra-Rapid)
@@ -83,11 +93,11 @@ Predefined clinical kinetic templates are included for common insulin analogs:
 - **Humulin S** (Short-Acting / Regular)
 - **Custom Kinetics** (User-defined onset, peak window, and total DIA)
 
-### Active Profile in Analysis
+### Unified Provider Integrations (Dark Mode)
 
-![Walkies insulin profile in analysis](img/insulin_profsel.png)
+![Walkies modular provider integrations in dark mode](img/integrations.png)
 
-*The active profile drives the real-time pharmacokinetic IOB curve displayed alongside basal and bolus events.*
+*Manifest-driven Integrations tab supporting Garmin Connect (with configurable auto-fetch lookback), Medtronic CareLink, and Dexcom Share/Clarity with uniform session-expiry detection and one-click reconnection.*
 
 ---
 
