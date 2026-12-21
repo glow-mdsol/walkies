@@ -123,6 +123,20 @@ export default function DailyAggregateView({
   const [garminSessionExpired, setGarminSessionExpired] = useState(false)
   const [garminFetchWarning, setGarminFetchWarning] = useState(null)
   const latestFetchSeqRef = useRef(0)
+  const onGarminSessionExpiredRef = useRef(onGarminSessionExpired)
+  const notifiedSessionExpiredRef = useRef(false)
+
+  useEffect(() => {
+    onGarminSessionExpiredRef.current = onGarminSessionExpired
+  }, [onGarminSessionExpired])
+
+  const notifyGarminSessionExpired = useCallback(() => {
+    setGarminSessionExpired(true)
+    if (!notifiedSessionExpiredRef.current) {
+      notifiedSessionExpiredRef.current = true
+      onGarminSessionExpiredRef.current?.()
+    }
+  }, [])
 
   const effectiveSettings = useMemo(() => {
     return (
@@ -175,8 +189,7 @@ export default function DailyAggregateView({
         })
         if (requestSeq !== latestFetchSeqRef.current) return
         if (res.status === 401) {
-          setGarminSessionExpired(true)
-          onGarminSessionExpired?.()
+          notifyGarminSessionExpired()
           return
         }
         if (res.status === 429) {
@@ -223,7 +236,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken, onGarminSessionExpired],
+    [apiFetch, shareToken, notifyGarminSessionExpired],
   )
 
   const loadDailyData = useCallback(
@@ -241,10 +254,13 @@ export default function DailyAggregateView({
         if (reqSeq !== latestFetchSeqRef.current) return
         setDailyData(payload)
         if (payload?.garmin_sync_status?.session_expired) {
-          setGarminSessionExpired(true)
-          onGarminSessionExpired?.()
-        } else if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
-          checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
+          notifyGarminSessionExpired()
+        } else {
+          notifiedSessionExpiredRef.current = false
+          setGarminSessionExpired(false)
+          if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+            checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, false, dateStr, 1, reqSeq)
+          }
         }
       } catch (err) {
         if (reqSeq === latestFetchSeqRef.current) {
@@ -256,7 +272,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, onGarminSessionExpired],
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, notifyGarminSessionExpired],
   )
 
   const loadRangeData = useCallback(
@@ -277,10 +293,13 @@ export default function DailyAggregateView({
         if (reqSeq !== latestFetchSeqRef.current) return
         setRangeData(payload)
         if (payload?.garmin_sync_status?.session_expired) {
-          setGarminSessionExpired(true)
-          onGarminSessionExpired?.()
-        } else if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
-          checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
+          notifyGarminSessionExpired()
+        } else {
+          notifiedSessionExpiredRef.current = false
+          setGarminSessionExpired(false)
+          if (payload?.garmin_sync_status?.missing_dates?.length > 0) {
+            checkAndTriggerGarminAutoFetch(payload.garmin_sync_status, true, endDateStr, daysCount, reqSeq)
+          }
         }
       } catch (err) {
         if (reqSeq === latestFetchSeqRef.current) {
@@ -292,7 +311,7 @@ export default function DailyAggregateView({
         }
       }
     },
-    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, onGarminSessionExpired],
+    [apiFetch, shareToken, checkAndTriggerGarminAutoFetch, notifyGarminSessionExpired],
   )
 
   useEffect(() => {

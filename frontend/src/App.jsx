@@ -194,6 +194,11 @@ export default function App() {
       .catch((err) => setError(err.message || 'Could not connect to backend'))
   }, [apiFetch, idToken])
 
+  const handleGarminSessionExpired = useCallback(() => {
+    fetchProviders()
+    fetchSettings()
+  }, [fetchProviders, fetchSettings])
+
   useEffect(() => {
     fetchWalks()
     fetchSettings()
@@ -747,10 +752,7 @@ export default function App() {
             onOpenSettings={(tab) =>
               tab === 'garmin' ? handleOpenProviderReconnect('garmin') : openSettingsTab(tab || 'clinical')
             }
-            onGarminSessionExpired={() => {
-              fetchProviders()
-              fetchSettings()
-            }}
+            onGarminSessionExpired={handleGarminSessionExpired}
           />
         )}
       </main>
@@ -783,10 +785,7 @@ export default function App() {
         providers={providers}
         garminEmail={garminProvider?.account_label || userSettings?.garmin_email}
         garminSessionExpired={garminProvider?.status === 'expired'}
-        onGarminSessionExpired={() => {
-          fetchProviders()
-          fetchSettings()
-        }}
+        onGarminSessionExpired={handleGarminSessionExpired}
         onReconnectGarmin={() => handleOpenProviderReconnect('garmin')}
         onUploaded={() => {
           fetchWalks()
