@@ -1869,3 +1869,451 @@ button, input, select, textarea {
     display: none;
   }
 }
+
+/* ── Mobile Bottom Navigation Bar (008-mobile-food-logging) ── */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.35rem;
+    padding: 0.45rem 0.65rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.08);
+  }
+
+  .mobile-bottom-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.18rem;
+    min-height: 48px;
+    padding: 0.35rem 0.4rem;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .mobile-bottom-nav-btn--active {
+    background: var(--mode-accent-soft, var(--surface-tint));
+    color: var(--mode-accent);
+    border-color: var(--border);
+  }
+
+  .mobile-bottom-nav-btn--food {
+    color: var(--lifestyle-accent);
+  }
+
+  .mobile-bottom-nav-btn--food.mobile-bottom-nav-btn--active {
+    background: var(--lifestyle-accent);
+    color: #ffffff;
+    border-color: transparent;
+  }
+
+  /* Prevent fixed bottom nav from covering page footer content */
+  .app-main {
+    padding-bottom: calc(5.2rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ── Mobile-First Food Logger ── */
+.food-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  max-width: 780px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.food-logger-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.food-logger-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.food-lookup-box {
+  position: relative;
+}
+
+.food-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.food-search-icon {
+  position: absolute;
+  left: 0.85rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.food-search-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0.65rem 2.4rem 0.65rem 2.45rem;
+  font-size: 0.94rem;
+  border-radius: var(--radius-lg);
+}
+
+.food-search-right,
+.food-search-clear {
+  position: absolute;
+  right: 0.75rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  padding: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.food-lookup-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 45;
+  max-height: 360px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: 0.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.food-lookup-group-title {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 0.35rem 0.55rem 0.2rem;
+}
+
+.food-lookup-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.65rem;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.food-lookup-item:hover,
+.food-lookup-item:focus-visible {
+  background: var(--surface-tint);
+}
+
+.food-lookup-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.food-lookup-item-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.food-lookup-item-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.food-lookup-empty {
+  padding: 0.85rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.food-lookup-offline-note {
+  font-size: 0.75rem;
+  color: var(--status-warn);
+  padding: 0.35rem 0.6rem;
+  border-top: 1px solid var(--border-muted);
+}
+
+.food-quick-recall {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.food-section-mini-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.food-chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.food-recall-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 36px;
+  padding: 0.32rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.food-recall-chip:hover {
+  border-color: var(--mode-accent);
+  color: var(--mode-accent);
+}
+
+.food-recall-chip-carb {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--lifestyle-accent);
+}
+
+.food-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.food-input-lg {
+  min-height: 44px;
+  font-size: 0.94rem;
+}
+
+.food-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.food-inline-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.food-chip-prefix {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.food-time-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.food-time-row input {
+  flex: 1 1 210px;
+}
+
+.food-time-chips {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.food-location-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.food-location-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.food-gps-btn {
+  min-height: 44px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.food-extra-macros {
+  margin-top: 0.65rem;
+  padding: 0.85rem;
+  border-radius: var(--radius);
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.food-submit-btn {
+  width: 100%;
+  min-height: 48px;
+  font-size: 0.96rem;
+  justify-content: center;
+}
+
+.food-diary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.food-date-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.food-entries-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.food-entry-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+}
+
+.food-entry-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.food-entry-title-line {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.food-entry-time {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--lifestyle-accent);
+}
+
+.food-entry-name {
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.food-entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  font-size: 0.79rem;
+  color: var(--text-muted);
+}
+
+.food-entry-carbs {
+  font-weight: 700;
+  color: var(--status-warn);
+}
+
+.food-entry-loc {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+}
+
+.food-entry-notes {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.food-entry-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .food-metrics-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .food-metrics-row > :last-child {
+    grid-column: 1 / -1;
+  }
+  .food-entry-row {
+    flex-direction: column;
+  }
+  .food-entry-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

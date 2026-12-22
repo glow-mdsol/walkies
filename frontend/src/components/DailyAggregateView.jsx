@@ -8,8 +8,11 @@ import {
   Clock,
   Footprints,
   Link2,
+  MapPin,
+  Plus,
   RefreshCw,
   ShieldCheck,
+  UtensilsCrossed,
 } from 'lucide-react'
 import {
   formatOrderPatternLabel,
@@ -79,6 +82,7 @@ export default function DailyAggregateView({
   sharedInitialData = null,
   activeTab = null, // 'daily' | 'trends' when controlled by Lifestyle Mode sub-nav
   onTabChange = null,
+  onOpenFoodLog = null,
 }) {
   const chartTheme = useChartTheme()
   const [internalViewMode, setInternalViewMode] = useState(
@@ -332,6 +336,28 @@ export default function DailyAggregateView({
       fill: CATEGORY_COLORS[ep.activity_category] || '#94a3b8',
     }))
   }, [dailyData, unit])
+
+  const foodEntries = useMemo(() => dailyData?.food_entries || [], [dailyData])
+
+  const foodMarkers = useMemo(() => {
+    if (!foodEntries.length || !chartEpochs.length) return []
+    const validTimes = new Set(chartEpochs.map((e) => e.local_time))
+    return foodEntries
+      .map((entry) => {
+        const dt = new Date(entry.logged_at_utc)
+        if (Number.isNaN(dt.getTime())) return null
+        const offsetMins = Number(entry.tz_offset_mins || 0)
+        const localMs = dt.getTime() + offsetMins * 60 * 1000
+        const localDt = new Date(localMs)
+        const hh = String(localDt.getUTCHours()).padStart(2, '0')
+        const mm = String(Math.floor(localDt.getUTCMinutes() / 15) * 15).padStart(2, '0')
+        const bucket = `${hh}:${mm}`
+        if (!validTimes.has(bucket)) return null
+        const shortLabel = entry.carbs_g != null ? `${Math.round(entry.carbs_g)}g` : entry.description.slice(0, 10)
+        return { id: entry.id, bucket, label: shortLabel, entry }
+      })
+      .filter(Boolean)
+  }, [foodEntries, chartEpochs])
 
   const rangeChartDays = useMemo(() => {
     if (!rangeData?.days) return []
@@ -649,6 +675,22 @@ export default function DailyAggregateView({
                     {hypoDisplay != null && (
                       <ReferenceLine yAxisId="bg" y={hypoDisplay} stroke="#ef4444" strokeDasharray="4 4" />
                     )}
+                    {foodMarkers.map((fm) => (
+                      <ReferenceLine
+                        key={`food-ref-${fm.id}`}
+                        yAxisId="bg"
+                        x={fm.bucket}
+                        stroke="#f97316"
+                        strokeDasharray="3 3"
+                        label={{
+                          value: fm.label,
+                          position: 'insideTopRight',
+                          fill: '#f97316',
+                          fontSize: 10,
+                          fontWeight: 700,
+                        }}
+                      />
+                    ))}
                     <Bar yAxisId="steps" dataKey="steps" name="Steps (15m)" opacity={0.55}>
                       {chartEpochs.map((entry, idx) => (
                         <Cell key={`cell-${idx}`} fill={entry.fill} />
@@ -681,6 +723,70 @@ export default function DailyAggregateView({
               </div>
             )}
           </section>
+
+          {/* Logged Food & Fueling Summary */}
+          {(foodEntries.length > 0 || (!shareToken && onOpenFoodLog)) && (
+            <section className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: foodEntries.length > 0 ? '0.75rem' : 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <UtensilsCrossed size={16} style={{ color: '#f97316' }} />
+                  <h2 style={{ margin: 0 }}>Logged Food &amp; Fueling</h2>
+                </div>
+                {!shareToken && onOpenFoodLog && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '0.32rem 0.7rem', fontSize: '0.8rem' }}
+                    onClick={onOpenFoodLog}
+                  >
+                    <Plus size={14} />
+                    <span>Log Food</span>
+                  </button>
+                )}
+              </div>
+              {foodEntries.length === 0 ? (
+                <p className="hint" style={{ margin: '0.35rem 0 0' }}>
+                  No food entries logged for {dailyData.date}. Tap <strong>Log Food</strong> to record meals, snacks, or exercise fueling alongside your CGM trace.
+                </p>
+              ) : (
+                <div className="food-entries-list">
+                  {foodEntries.map((item) => {
+                    const dt = new Date(item.logged_at_utc)
+                    const timeStr = Number.isNaN(dt.getTime())
+                      ? item.logged_at_utc.slice(11, 16)
+                      : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    return (
+                      <div key={item.id} className="food-entry-row" style={{ padding: '0.6rem 0.8rem' }}>
+                        <div className="food-entry-main">
+                          <div className="food-entry-title-line">
+                            <span className="mono-num food-entry-time">{timeStr}</span>
+                            <strong className="food-entry-name">{item.description}</strong>
+                            {item.meal_context && <span className="badge-pill">{item.meal_context.replace('_', ' ')}</span>}
+                          </div>
+                          <div className="food-entry-meta">
+                            {item.amount != null && (
+                              <span className="mono-num">
+                                {item.amount} {item.unit || 'serving'}
+                              </span>
+                            )}
+                            {item.carbs_g != null && (
+                              <span className="mono-num food-entry-carbs">{item.carbs_g}g carbs</span>
+                            )}
+                            {item.location_label && (
+                              <span className="food-entry-loc">
+                                <MapPin size={12} />
+                                <span>{item.location_label}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Activity Category Glycemic Breakdown Table */}
           <section className="card">
