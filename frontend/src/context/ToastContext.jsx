@@ -26,10 +26,10 @@ export function ToastProvider({ children }) {
   }, [])
 
   const toast = useCallback(
-    ({ type = 'info', title, description = '', durationMs }) => {
+    ({ type = 'info', title, description = '', durationMs, action = null }) => {
       const id = `toast-${++idRef.current}`
-      const timeout = durationMs ?? (type === 'error' ? 6500 : 4200)
-      setItems((prev) => [...prev.slice(-4), { id, type, title, description }])
+      const timeout = durationMs ?? (type === 'error' ? 6500 : action ? 6000 : 4200)
+      setItems((prev) => [...prev.slice(-4), { id, type, title, description, action }])
       if (timeout > 0) {
         window.setTimeout(() => {
           setItems((prev) => prev.filter((item) => item.id !== id))
@@ -65,6 +65,18 @@ export function ToastProvider({ children }) {
                 <div className="toast-title">{item.title}</div>
                 {item.description && <div className="toast-desc">{item.description}</div>}
               </div>
+              {item.action && (
+                <button
+                  type="button"
+                  className="toast-action"
+                  onClick={() => {
+                    dismiss(item.id)
+                    item.action.onClick?.()
+                  }}
+                >
+                  {item.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 className="toast-close"

@@ -98,8 +98,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
   const [priorFoods, setPriorFoods] = useState([])
   const [recentLocations, setRecentLocations] = useState([])
 
-  // Hybrid food lookup state
-  const [searchQuery, setSearchQuery] = useState('')
+  // Hybrid food lookup state (bound to the unified description input)
   const [lookupOpen, setLookupOpen] = useState(false)
   const [lookupLoading, setLookupLoading] = useState(false)
   const [lookupResults, setLookupResults] = useState({ prior: [], catalog: [], remote_ok: true })
@@ -124,8 +123,9 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
   const [notes, setNotes] = useState('')
   const [source, setSource] = useState('manual')
   const [externalFoodId, setExternalFoodId] = useState(null)
-  const [showMoreMacros, setShowMoreMacros] = useState(false)
+  const [showMoreDetails, setShowMoreDetails] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [quickLoggingKey, setQuickLoggingKey] = useState(null)
 
   // Base reference values for portion multiplier buttons (0.5x / 1x / 1.5x / 2x)
   const [portionBase, setPortionBase] = useState(null)
@@ -184,7 +184,8 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
 
   // Debounced hybrid food lookup (prior foods -> built-in staples -> Open Food Facts)
   useEffect(() => {
-    const q = searchQuery.trim()
+    if (!lookupOpen) return undefined
+    const q = description.trim()
     if (!q) {
       setLookupResults({ prior: priorFoods.slice(0, 6), catalog: [], remote_ok: true })
       setLookupLoading(false)
@@ -215,7 +216,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       }
     }, 260)
     return () => window.clearTimeout(timer)
-  }, [searchQuery, apiFetch, priorFoods])
+  }, [description, lookupOpen, apiFetch, priorFoods])
 
   const resetForm = (preserveDate = false) => {
     setEditingId(null)
@@ -238,7 +239,8 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     setExternalFoodId(null)
     setPortionBase(null)
     setActiveMultiplier(1)
-    setSearchQuery('')
+    setLookupOpen(false)
+    setShowMoreDetails(false)
   }
 
   const applyFoodTemplate = (item, explicitSource) => {
@@ -272,7 +274,6 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     })
     setActiveMultiplier(1)
     setLookupOpen(false)
-    setSearchQuery('')
   }
 
   const handleApplyMultiplier = (mult) => {
@@ -392,6 +393,78 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     }
   }
 
+  const handleUndoQuickLog = useCallback(
+    async (entryId, targetDate) => {
+      try {
+        const res = await apiFetch(`/api/food/entries/${encodeURIComponent(entryId)}`, {
+          method: 'DELETE',
+        })
+        if (!res.ok) throw new Error('Undo failed')
+        toast.info('Removed quick log')
+        fetchEntries(targetDate)
+        fetchRecent()
+        onFoodChanged?.()
+      } catch (err) {
+        toast.error('Could not undo', err.message)
+      }
+    },
+    [apiFetch, toast, fetchEntries, fetchRecent, onFoodChanged],
+  )
+
+  const handleQuickLog = async (item, key) => {
+    const cleanDesc = (item.description || '').trim()
+    if (!cleanDesc || quickLoggingKey) return
+    setQuickLoggingKey(key)
+    try {
+      const now = new Date()
+      const entryLocalDate = toLocalDateIso(now)
+      const payload = {
+        description: cleanDesc,
+        amount: item.amount != null ? Number(item.amount) : 1,
+        unit: item.unit || 'serving',
+        carbs_g: item.carbs_g != null ? Number(item.carbs_g) : null,
+        protein_g: item.protein_g != null ? Number(item.protein_g) : null,
+        fat_g: item.fat_g != null ? Number(item.fat_g) : null,
+        calories_kcal: item.calories_kcal != null ? Number(item.calories_kcal) : null,
+        meal_context: item.meal_context || 'snack',
+        logged_at_utc: now.toISOString(),
+        local_date: entryLocalDate,
+        tz_offset_mins: -now.getTimezoneOffset(),
+        location_label: item.last_location_label || item.location_label || null,
+        latitude: item.latitude ?? null,
+        longitude: item.longitude ?? null,
+        notes: null,
+        source: 'prior_recall',
+        external_food_id: item.external_food_id || null,
+      }
+      const res = await apiFetch('/api/food/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const created = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(created.detail || 'Failed to log food')
+
+      const createdId = created.id ?? created.entry?.id
+      toast.toast({
+        type: 'success',
+        title: `Logged ${cleanDesc}`,
+        description: payload.carbs_g != null ? `${payload.carbs_g}g carbs · just now` : 'Just now',
+        action: createdId
+          ? { label: 'Undo', onClick: () => handleUndoQuickLog(createdId, entryLocalDate) }
+          : null,
+      })
+      setSelectedDate(entryLocalDate)
+      fetchEntries(entryLocalDate)
+      fetchRecent()
+      onFoodChanged?.()
+    } catch (err) {
+      toast.error('Could not quick-log', err.message)
+    } finally {
+      setQuickLoggingKey(null)
+    }
+  }
+
   const handleEditEntry = (entry) => {
     setEditingId(entry.id)
     setDescription(entry.description || '')
@@ -411,23 +484,13 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     setExternalFoodId(entry.external_food_id || null)
     setPortionBase(null)
     setActiveMultiplier(1)
-    if (entry.protein_g != null || entry.fat_g != null || entry.calories_kcal != null || entry.notes) {
-      setShowMoreMacros(true)
-    }
+    setLookupOpen(false)
+    setShowMoreDetails(true)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const handleRelogEntry = (entry) => {
-    applyFoodTemplate(
-      {
-        ...entry,
-        last_location_label: entry.location_label,
-      },
-      'prior_recall',
-    )
-    setLoggedAtLocal(toLocalDateTimeInput(new Date()))
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-    toast.info('Ready to log again', `Pre-filled "${entry.description}" for right now.`)
+    handleQuickLog(entry, `entry-${entry.id}`)
   }
 
   const handleDeleteEntry = async (entry) => {
@@ -469,278 +532,170 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
 
   return (
     <div className="food-view">
-      {/* Fast Mobile-First Logger Card */}
+      {/* One-Handed Quick Logger Card */}
       <section className="card food-logger-card">
         <div className="food-logger-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-            <span className="sport-icon-badge" style={{ width: 34, height: 34 }}>
-              <UtensilsCrossed size={17} />
+            <span className="sport-icon-badge" style={{ width: 32, height: 32 }}>
+              <UtensilsCrossed size={16} />
             </span>
             <div>
-              <h2 style={{ margin: 0, textTransform: 'none', fontSize: '1.05rem', letterSpacing: '-0.01em', color: 'var(--text)' }}>
-                {editingId ? 'Edit Food Entry' : 'Log Food & Fueling'}
+              <h2 style={{ margin: 0, textTransform: 'none', fontSize: '1.02rem', letterSpacing: '-0.01em', color: 'var(--text)' }}>
+                {editingId ? 'Edit Food Entry' : 'Quick Food Log'}
               </h2>
               <span className="hint" style={{ margin: 0 }}>
-                Recall your prior foods, search Open Food Facts, or type anything quickly.
+                {editingId ? 'Adjust details and save.' : 'Tap a favourite to log now, or type below.'}
               </span>
             </div>
           </div>
           {editingId && (
             <button type="button" className="btn-secondary" onClick={() => resetForm(false)}>
-              <X size={14} /> Cancel Edit
+              <X size={14} /> Cancel
             </button>
           )}
         </div>
 
-        {/* Hybrid Search & Lookup Box */}
-        <div className="food-lookup-box" ref={lookupBoxRef}>
-          <div className="food-search-input-wrap">
-            <Search size={16} className="food-search-icon" />
-            <input
-              type="search"
-              className="food-search-input"
-              placeholder="Search prior foods or look up nutrition (e.g. banana, porridge, gel)…"
-              value={searchQuery}
-              onFocus={() => setLookupOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value)
-                setLookupOpen(true)
-              }}
-              aria-label="Search prior foods or lookup nutrition"
-            />
-            {lookupLoading ? (
-              <Loader2 size={15} className="icon-spin food-search-right" />
-            ) : searchQuery ? (
-              <button
-                type="button"
-                className="food-search-clear"
-                aria-label="Clear food search"
-                onClick={() => {
-                  setSearchQuery('')
-                  setLookupOpen(false)
-                }}
-              >
-                <X size={15} />
-              </button>
-            ) : null}
-          </div>
-
-          {lookupOpen && (searchQuery.trim() || lookupResults.prior.length > 0) && (
-            <div className="food-lookup-dropdown" role="listbox" aria-label="Food lookup results">
-              {lookupResults.prior.length > 0 && (
-                <div className="food-lookup-group">
-                  <div className="food-lookup-group-title">
-                    <History size={12} />
-                    <span>Your Prior Foods</span>
-                  </div>
-                  {lookupResults.prior.map((item, idx) => (
-                    <button
-                      key={`prior-${idx}-${item.description}`}
-                      type="button"
-                      className="food-lookup-item"
-                      onClick={() => applyFoodTemplate(item, 'prior_recall')}
-                    >
-                      <div className="food-lookup-item-main">
-                        <span className="food-lookup-item-name">{item.description}</span>
-                        <span className="food-lookup-item-meta">
-                          {item.amount} {item.unit}
-                          {item.use_count > 1 ? ` · logged ${item.use_count}×` : ''}
-                        </span>
-                      </div>
-                      {item.carbs_g != null && (
-                        <span className="badge-pill mono-num">{item.carbs_g}g carbs</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {lookupResults.catalog.length > 0 && (
-                <div className="food-lookup-group">
-                  <div className="food-lookup-group-title">
-                    <Globe size={12} />
-                    <span>Nutrition Lookup (Staples &amp; Open Food Facts)</span>
-                  </div>
-                  {lookupResults.catalog.map((item, idx) => (
-                    <button
-                      key={`cat-${idx}-${item.description}`}
-                      type="button"
-                      className="food-lookup-item"
-                      onClick={() => applyFoodTemplate(item, item.source)}
-                    >
-                      <div className="food-lookup-item-main">
-                        <span className="food-lookup-item-name">{item.description}</span>
-                        <span className="food-lookup-item-meta">
-                          {item.amount} {item.unit}
-                          {item.calories_kcal != null ? ` · ${Math.round(item.calories_kcal)} kcal` : ''}
-                          {item.source === 'open_food_facts' ? ' · Open Food Facts' : ' · Built-in'}
-                        </span>
-                      </div>
-                      {item.carbs_g != null && (
-                        <span className="badge-pill mono-num">{item.carbs_g}g carbs</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {searchQuery.trim() && !lookupLoading && lookupResults.prior.length === 0 && lookupResults.catalog.length === 0 && (
-                <div className="food-lookup-empty">
-                  <span>No matches for &ldquo;{searchQuery.trim()}&rdquo;.</span>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    style={{ padding: '0.28rem 0.65rem', fontSize: '0.78rem' }}
-                    onClick={() => {
-                      setDescription(searchQuery.trim())
-                      setSource('manual')
-                      setLookupOpen(false)
-                      setSearchQuery('')
-                    }}
-                  >
-                    Use &ldquo;{searchQuery.trim()}&rdquo; as custom food
-                  </button>
-                </div>
-              )}
-
-              {!lookupResults.remote_ok && searchQuery.trim().length >= 2 && (
-                <div className="food-lookup-offline-note">
-                  Live Open Food Facts lookup unavailable — showing your prior foods &amp; offline staples.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* One-Tap Prior Food Recall Chips */}
-        {priorFoods.length > 0 && (
+        {/* One-Tap Instant Log Grid (hidden while editing) */}
+        {!editingId && priorFoods.length > 0 && (
           <div className="food-quick-recall">
             <div className="food-section-mini-label">
               <Sparkles size={12} />
-              <span>Quick Recall</span>
+              <span>1-Tap Log Now</span>
             </div>
-            <div className="food-chip-strip">
-              {priorFoods.slice(0, 8).map((item) => (
-                <button
-                  key={item.description}
-                  type="button"
-                  className="food-recall-chip"
-                  onClick={() => applyFoodTemplate(item, 'prior_recall')}
-                >
-                  <span>{item.description}</span>
-                  {item.carbs_g != null && (
-                    <span className="mono-num food-recall-chip-carb">{item.carbs_g}g</span>
-                  )}
-                </button>
-              ))}
+            <div className="food-recall-grid">
+              {priorFoods.slice(0, 6).map((item, idx) => {
+                const key = `quick-${idx}-${item.description}`
+                const busy = quickLoggingKey === key
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className="food-recall-tile"
+                    disabled={!!quickLoggingKey}
+                    onClick={() => handleQuickLog(item, key)}
+                    title={`Log ${item.description} right now`}
+                  >
+                    <span className="food-recall-tile-name">{item.description}</span>
+                    <span className="mono-num food-recall-tile-meta">
+                      {busy ? 'Logging…' : item.carbs_g != null ? `${item.carbs_g}g` : 'Log'}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </div>
         )}
 
-        {/* Main Entry Form */}
+        {/* Merged Entry & Hybrid Search Form */}
         <form onSubmit={handleSubmit} className="food-form">
-          <div className="field">
-            <label htmlFor="food-description">What did you eat or drink?</label>
-            <input
-              id="food-description"
-              type="text"
-              className="food-input-lg"
-              placeholder="e.g. Porridge with berries, Banana, Isotonic gel"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              required
-            />
-          </div>
-
-          {/* Amount, Unit, Carbs Row */}
-          <div className="food-metrics-row">
-            <div className="field">
-              <label htmlFor="food-amount">Amount</label>
+          <div className="food-lookup-box" ref={lookupBoxRef}>
+            <div className="food-search-input-wrap">
+              <Search size={16} className="food-search-icon" />
               <input
-                id="food-amount"
-                type="number"
-                inputMode="decimal"
-                step="any"
-                min="0"
-                className="food-input-lg mono-num"
-                placeholder="1"
-                value={amount}
+                id="food-description"
+                type="search"
+                className="food-search-input"
+                placeholder="What did you eat? (e.g. banana, gel, porridge)"
+                value={description}
+                onFocus={() => setLookupOpen(true)}
                 onChange={(e) => {
-                  setAmount(e.target.value)
-                  setActiveMultiplier(null)
+                  setDescription(e.target.value)
+                  setSource('manual')
+                  setLookupOpen(true)
                 }}
+                aria-label="What did you eat or drink?"
+                autoComplete="off"
+                required
               />
-            </div>
-
-            <div className="field">
-              <label htmlFor="food-unit">Unit</label>
-              <select
-                id="food-unit"
-                className="food-input-lg"
-                value={unit}
-                onChange={(e) => setUnit(e.target.value)}
-              >
-                {unitChoices.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="food-carbs">
-                Carbs (g) <span className="optional">(opt)</span>
-              </label>
-              <input
-                id="food-carbs"
-                type="number"
-                inputMode="decimal"
-                step="any"
-                min="0"
-                className="food-input-lg mono-num"
-                placeholder="e.g. 27"
-                value={carbsG}
-                onChange={(e) => {
-                  setCarbsG(e.target.value)
-                  setActiveMultiplier(null)
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Quick Portion Scaling Pills */}
-          {(portionBase || amount || carbsG) && (
-            <div className="food-inline-chips">
-              <span className="food-chip-prefix">Portion:</span>
-              {PORTION_MULTIPLIERS.map((m) => (
+              {lookupLoading ? (
+                <Loader2 size={15} className="icon-spin food-search-right" />
+              ) : description ? (
                 <button
-                  key={m}
                   type="button"
-                  className={`filter-pill${activeMultiplier === m ? ' filter-pill--active' : ''}`}
-                  onClick={() => handleApplyMultiplier(m)}
+                  className="food-search-clear"
+                  aria-label="Clear food input"
+                  onClick={() => {
+                    setDescription('')
+                    setLookupOpen(false)
+                  }}
                 >
-                  {m}×
+                  <X size={15} />
                 </button>
-              ))}
+              ) : null}
             </div>
-          )}
 
-          {/* Meal Context Chips */}
-          <div className="field">
-            <label>Context</label>
-            <div className="food-chip-strip">
-              {MEAL_CONTEXTS.map((ctx) => (
-                <button
-                  key={ctx.value}
-                  type="button"
-                  className={`filter-pill${mealContext === ctx.value ? ' filter-pill--active' : ''}`}
-                  onClick={() => setMealContext(ctx.value)}
-                >
-                  {ctx.label}
-                </button>
-              ))}
-            </div>
+            {lookupOpen && (description.trim() || lookupResults.prior.length > 0) && (
+              <div className="food-lookup-dropdown" role="listbox" aria-label="Food lookup results">
+                {lookupResults.prior.length > 0 && (
+                  <div className="food-lookup-group">
+                    <div className="food-lookup-group-title">
+                      <History size={12} />
+                      <span>Your Prior Foods</span>
+                    </div>
+                    {lookupResults.prior.map((item, idx) => (
+                      <button
+                        key={`prior-${idx}-${item.description}`}
+                        type="button"
+                        className="food-lookup-item"
+                        onClick={() => applyFoodTemplate(item, 'prior_recall')}
+                      >
+                        <div className="food-lookup-item-main">
+                          <span className="food-lookup-item-name">{item.description}</span>
+                          <span className="food-lookup-item-meta">
+                            {item.amount} {item.unit}
+                            {item.use_count > 1 ? ` · logged ${item.use_count}×` : ''}
+                          </span>
+                        </div>
+                        {item.carbs_g != null && (
+                          <span className="badge-pill mono-num">{item.carbs_g}g</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {lookupResults.catalog.length > 0 && (
+                  <div className="food-lookup-group">
+                    <div className="food-lookup-group-title">
+                      <Globe size={12} />
+                      <span>Staples &amp; Open Food Facts</span>
+                    </div>
+                    {lookupResults.catalog.map((item, idx) => (
+                      <button
+                        key={`cat-${idx}-${item.description}`}
+                        type="button"
+                        className="food-lookup-item"
+                        onClick={() => applyFoodTemplate(item, item.source)}
+                      >
+                        <div className="food-lookup-item-main">
+                          <span className="food-lookup-item-name">{item.description}</span>
+                          <span className="food-lookup-item-meta">
+                            {item.amount} {item.unit}
+                            {item.calories_kcal != null ? ` · ${Math.round(item.calories_kcal)} kcal` : ''}
+                            {item.source === 'open_food_facts' ? ' · OFF' : ' · Staple'}
+                          </span>
+                        </div>
+                        {item.carbs_g != null && (
+                          <span className="badge-pill mono-num">{item.carbs_g}g</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {description.trim() && !lookupLoading && lookupResults.prior.length === 0 && lookupResults.catalog.length === 0 && (
+                  <div className="food-lookup-empty">
+                    <span>No matches — tap Save to log &ldquo;{description.trim()}&rdquo;.</span>
+                  </div>
+                )}
+
+                {!lookupResults.remote_ok && description.trim().length >= 2 && (
+                  <div className="food-lookup-offline-note">
+                    Offline — showing prior foods &amp; built-in staples.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Time Picker + Quick Chips */}
@@ -775,7 +730,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
             </div>
           </div>
 
-          {/* Location Input + GPS Button + Recent Location Chips */}
+          {/* Location Input + GPS Button + Quick Location Chips */}
           <div className="field">
             <label htmlFor="food-location">
               <MapPin size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
@@ -786,7 +741,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
                 id="food-location"
                 type="text"
                 className="food-input-lg"
-                placeholder="e.g. Home, Keswick Café, Trailhead"
+                placeholder="e.g. Home, Trailhead"
                 value={locationLabel}
                 onChange={(e) => {
                   setLocationLabel(e.target.value)
@@ -803,7 +758,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
                 disabled={locating}
               >
                 {locating ? <Loader2 size={15} className="icon-spin" /> : <LocateFixed size={15} />}
-                <span>{locating ? 'Locating…' : 'Use GPS'}</span>
+                <span>{locating ? 'Locating…' : 'GPS'}</span>
               </button>
             </div>
             {latitude != null && longitude != null && (
@@ -830,20 +785,107 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
             </div>
           </div>
 
-          {/* Collapsible Protein / Fat / Calories / Notes */}
+          {/* Collapsible More Details (Carbs, Portion, Amount, Unit, Context, Macros, Notes) */}
           <div>
             <button
               type="button"
-              className="btn-ghost"
-              style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem' }}
-              onClick={() => setShowMoreMacros((v) => !v)}
+              className="btn-ghost food-more-toggle"
+              onClick={() => setShowMoreDetails((v) => !v)}
+              aria-expanded={showMoreDetails}
             >
-              {showMoreMacros ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              <span>{showMoreMacros ? 'Hide extra macros & notes' : 'Add protein, fat, calories or notes'}</span>
+              {showMoreDetails ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              <span>
+                {showMoreDetails
+                  ? 'Hide details'
+                  : `More details (carbs, macros, notes)${carbsG !== '' ? ` · ${carbsG}g carbs` : ''}`}
+              </span>
             </button>
 
-            {showMoreMacros && (
+            {showMoreDetails && (
               <div className="food-extra-macros">
+                <div className="food-quick-row">
+                  <div className="field food-quick-carbs">
+                    <label htmlFor="food-carbs">Carbs (g)</label>
+                    <input
+                      id="food-carbs"
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      min="0"
+                      className="food-input-lg mono-num"
+                      placeholder="e.g. 27"
+                      value={carbsG}
+                      onChange={(e) => {
+                        setCarbsG(e.target.value)
+                        setActiveMultiplier(null)
+                      }}
+                    />
+                  </div>
+                  <div className="food-mult-group" role="group" aria-label="Portion multiplier" style={{ alignSelf: 'flex-end' }}>
+                    {PORTION_MULTIPLIERS.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`filter-pill food-mult-pill${activeMultiplier === m ? ' filter-pill--active' : ''}`}
+                        onClick={() => handleApplyMultiplier(m)}
+                      >
+                        {m}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="food-metrics-row food-metrics-row--2">
+                  <div className="field">
+                    <label htmlFor="food-amount">Amount</label>
+                    <input
+                      id="food-amount"
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      min="0"
+                      className="food-input-lg mono-num"
+                      placeholder="1"
+                      value={amount}
+                      onChange={(e) => {
+                        setAmount(e.target.value)
+                        setActiveMultiplier(null)
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="food-unit">Unit</label>
+                    <select
+                      id="food-unit"
+                      className="food-input-lg"
+                      value={unit}
+                      onChange={(e) => setUnit(e.target.value)}
+                    >
+                      {unitChoices.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Context</label>
+                  <div className="food-chip-strip">
+                    {MEAL_CONTEXTS.map((ctx) => (
+                      <button
+                        key={ctx.value}
+                        type="button"
+                        className={`filter-pill${mealContext === ctx.value ? ' filter-pill--active' : ''}`}
+                        onClick={() => setMealContext(ctx.value)}
+                      >
+                        {ctx.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="food-metrics-row">
                   <div className="field">
                     <label htmlFor="food-protein">Protein (g)</label>
@@ -895,7 +937,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
                     id="food-notes"
                     type="text"
                     className="food-input-lg"
-                    placeholder="e.g. Pre-bolused 10 min early, high-fat meal"
+                    placeholder="e.g. Pre-bolused 10 min early"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                   />
@@ -904,10 +946,12 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
             )}
           </div>
 
-          <button type="submit" className="btn-primary food-submit-btn" disabled={saving}>
-            <Plus size={17} />
-            <span>{saving ? 'Saving…' : editingId ? 'Update Food Entry' : 'Save Food Entry'}</span>
-          </button>
+          <div className="food-submit-bar">
+            <button type="submit" className="btn-primary food-submit-btn" disabled={saving}>
+              <Plus size={18} />
+              <span>{saving ? 'Saving…' : editingId ? 'Update Entry' : 'Log Food'}</span>
+            </button>
+          </div>
         </form>
       </section>
 

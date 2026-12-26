@@ -2147,6 +2147,131 @@ button, input, select, textarea {
   color: var(--lifestyle-accent);
 }
 
+.food-recall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.5rem;
+}
+
+.food-recall-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  min-height: 48px;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.08s ease;
+}
+
+.food-recall-tile:hover:not(:disabled) {
+  border-color: var(--mode-accent);
+  color: var(--mode-accent);
+}
+
+.food-recall-tile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.food-recall-tile:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.food-recall-tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.food-recall-tile-meta {
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--lifestyle-accent);
+}
+
+.food-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.food-quick-carbs {
+  flex: 1 1 115px;
+  max-width: 150px;
+}
+
+.food-mult-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1 1 auto;
+}
+
+.food-mult-pill {
+  min-height: 44px;
+  flex: 1 1 0;
+  justify-content: center;
+  font-size: 0.82rem;
+  padding: 0.35rem 0.55rem;
+}
+
+.food-more-toggle {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.82rem;
+  min-height: 36px;
+}
+
+.food-metrics-row--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.food-submit-bar {
+  position: sticky;
+  bottom: 0.5rem;
+  z-index: 20;
+}
+
+.toast-action {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 0.28rem 0.65rem;
+  min-height: 30px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--lifestyle-accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toast-action:hover {
+  border-color: var(--lifestyle-accent);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .food-form {
   display: flex;
   flex-direction: column;
@@ -2227,6 +2352,16 @@ button, input, select, textarea {
   min-height: 48px;
   font-size: 0.96rem;
   justify-content: center;
+}
+
+@media (max-width: 768px) {
+  .food-recall-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .food-submit-bar {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .food-diary-header {
