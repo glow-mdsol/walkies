@@ -1830,6 +1830,17 @@ button, input, select, textarea {
   .mode-subnav-tabs {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 0.15rem;
+  }
+
+  .mode-subnav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mode-subnav-tab {
+    padding: 0.45rem 0.6rem;
+    font-size: 0.8rem;
   }
 
   .app-main {
@@ -1978,6 +1989,12 @@ button, input, select, textarea {
   padding: 0.65rem 2.4rem 0.65rem 2.45rem;
   font-size: 0.94rem;
   border-radius: var(--radius-lg);
+}
+
+.food-search-input::-webkit-search-cancel-button,
+.food-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .food-search-right,
