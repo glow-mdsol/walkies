@@ -106,6 +106,8 @@ walkies/
 | POST | `/api/dexcom/login` | Authenticate Dexcom Share (`us` or `ous` region) |
 | POST | `/api/dexcom/sync` | Sync CGM readings from Dexcom Share (7-day default or up to 30-day range) |
 | POST | `/api/telemetry/import` | Upload & auto-detect Medtronic CareLink, Dexcom Clarity, or Tandem t:connect CSV |
+| GET/POST/PUT/DELETE | `/api/food/entries` & `/api/food/entries/{id}` | Mobile food & fueling diary CRUD (time, description, amount/unit, carbs/macros, meal context, location/GPS) |
+| GET | `/api/food/recent`, `/api/food/lookup`, `/api/food/reverse-geocode` | Prior-food & location recall, hybrid personal + built-in + Open Food Facts nutrition lookup, and GPS reverse geocoding |
 | GET/POST | `/api/system/logs` & `/api/system/logs/clear` | Role-scoped diagnostic logs (strict `user_sub` isolation for standard users; cross-user `target_user_sub`/`all_users` and audit events for `is_admin` users; `WALKIES_DEV_ADMIN=1` in dev mode) |
 
 ### File Storage & Isolation

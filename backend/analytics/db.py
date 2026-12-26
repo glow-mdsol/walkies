@@ -223,6 +223,36 @@ def init_analytics_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_provider_connections_user
                 ON provider_connections (user_sub, status);
 
+            CREATE TABLE IF NOT EXISTS food_entries (
+                id TEXT PRIMARY KEY,
+                user_sub TEXT NOT NULL,
+                logged_at_utc TEXT NOT NULL,
+                local_date TEXT NOT NULL,
+                tz_offset_mins INTEGER DEFAULT 0,
+                description TEXT NOT NULL,
+                amount REAL,
+                unit TEXT,
+                carbs_g REAL,
+                protein_g REAL,
+                fat_g REAL,
+                calories_kcal REAL,
+                meal_context TEXT DEFAULT 'meal',
+                location_label TEXT,
+                latitude REAL,
+                longitude REAL,
+                source TEXT DEFAULT 'manual',
+                external_food_id TEXT,
+                notes TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_food_entries_user_date
+                ON food_entries (user_sub, local_date, logged_at_utc DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_food_entries_user_logged
+                ON food_entries (user_sub, logged_at_utc DESC);
+
             CREATE TABLE IF NOT EXISTS system_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
@@ -1299,6 +1329,7 @@ def delete_user_data(user_sub: str, walk_ids: list[str]) -> None:
         conn.execute("DELETE FROM system_logs WHERE user_sub = ?", (user_sub,))
         conn.execute("DELETE FROM provider_connections WHERE user_sub = ?", (user_sub,))
         conn.execute("DELETE FROM provider_sync_coverage WHERE user_sub = ?", (user_sub,))
+        conn.execute("DELETE FROM food_entries WHERE user_sub = ?", (user_sub,))
         for walk_id in walk_ids:
             conn.execute("DELETE FROM walk_sources WHERE walk_id = ?", (walk_id,))
             conn.execute("DELETE FROM walk_analytics WHERE walk_id = ?", (walk_id,))
@@ -1848,3 +1879,401 @@ def clear_provider_error_cooldowns(user_sub: str, provider_id: str) -> None:
             "DELETE FROM provider_sync_coverage WHERE user_sub = ? AND provider = ? AND status = 'error'",
             (user_sub, provider_id),
         )
+
+
+# ---------------------------------------------------------------------------
+# Food entries & prior-food / recent-location recall (008-mobile-food-logging)
+# ---------------------------------------------------------------------------
+
+VALID_MEAL_CONTEXTS = (
+    "meal",
+    "snack",
+    "pre_exercise",
+    "during_exercise",
+    "post_exercise",
+    "hypo_treatment",
+)
+
+VALID_FOOD_SOURCES = ("manual", "prior_recall", "open_food_facts", "builtin")
+
+
+def _clean_opt_float(val, *, min_val: float | None = None, max_val: float | None = None) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if min_val is not None and num < min_val:
+        return None
+    if max_val is not None and num > max_val:
+        return None
+    return round(num, 3)
+
+
+def _normalize_food_entry_row(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "user_sub": row["user_sub"],
+        "logged_at_utc": row["logged_at_utc"],
+        "local_date": row["local_date"],
+        "tz_offset_mins": int(row.get("tz_offset_mins") or 0),
+        "description": row["description"],
+        "amount": float(row["amount"]) if row.get("amount") is not None else None,
+        "unit": row.get("unit"),
+        "carbs_g": float(row["carbs_g"]) if row.get("carbs_g") is not None else None,
+        "protein_g": float(row["protein_g"]) if row.get("protein_g") is not None else None,
+        "fat_g": float(row["fat_g"]) if row.get("fat_g") is not None else None,
+        "calories_kcal": float(row["calories_kcal"]) if row.get("calories_kcal") is not None else None,
+        "meal_context": row.get("meal_context") or "meal",
+        "location_label": row.get("location_label"),
+        "latitude": float(row["latitude"]) if row.get("latitude") is not None else None,
+        "longitude": float(row["longitude"]) if row.get("longitude") is not None else None,
+        "source": row.get("source") or "manual",
+        "external_food_id": row.get("external_food_id"),
+        "notes": row.get("notes"),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_food_entry(user_sub: str, entry: dict) -> dict:
+    """Create a tenant-scoped food entry and return the persisted record."""
+    import uuid as _uuid
+
+    description = str(entry.get("description") or "").strip()[:240]
+    if not description:
+        raise ValueError("Food description is required")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    logged_at_utc = str(entry.get("logged_at_utc") or now_iso).strip()
+    local_date = str(entry.get("local_date") or logged_at_utc[:10]).strip()[:10]
+    tz_offset_mins = int(entry.get("tz_offset_mins") or 0)
+
+    meal_context = str(entry.get("meal_context") or "meal").strip().lower()
+    if meal_context not in VALID_MEAL_CONTEXTS:
+        meal_context = "meal"
+
+    source = str(entry.get("source") or "manual").strip().lower()
+    if source not in VALID_FOOD_SOURCES:
+        source = "manual"
+
+    unit = str(entry.get("unit") or "").strip()[:40] or None
+    location_label = str(entry.get("location_label") or "").strip()[:160] or None
+    external_food_id = str(entry.get("external_food_id") or "").strip()[:120] or None
+    notes = str(entry.get("notes") or "").strip()[:500] or None
+
+    entry_id = str(entry.get("id") or _uuid.uuid4())
+    record = {
+        "id": entry_id,
+        "user_sub": user_sub,
+        "logged_at_utc": logged_at_utc,
+        "local_date": local_date,
+        "tz_offset_mins": tz_offset_mins,
+        "description": description,
+        "amount": _clean_opt_float(entry.get("amount"), min_val=0.0, max_val=100000.0),
+        "unit": unit,
+        "carbs_g": _clean_opt_float(entry.get("carbs_g"), min_val=0.0, max_val=2000.0),
+        "protein_g": _clean_opt_float(entry.get("protein_g"), min_val=0.0, max_val=1000.0),
+        "fat_g": _clean_opt_float(entry.get("fat_g"), min_val=0.0, max_val=1000.0),
+        "calories_kcal": _clean_opt_float(entry.get("calories_kcal"), min_val=0.0, max_val=20000.0),
+        "meal_context": meal_context,
+        "location_label": location_label,
+        "latitude": _clean_opt_float(entry.get("latitude"), min_val=-90.0, max_val=90.0),
+        "longitude": _clean_opt_float(entry.get("longitude"), min_val=-180.0, max_val=180.0),
+        "source": source,
+        "external_food_id": external_food_id,
+        "notes": notes,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+    }
+
+    with analytics_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO food_entries (
+                id, user_sub, logged_at_utc, local_date, tz_offset_mins,
+                description, amount, unit, carbs_g, protein_g, fat_g, calories_kcal,
+                meal_context, location_label, latitude, longitude,
+                source, external_food_id, notes, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record["id"],
+                record["user_sub"],
+                record["logged_at_utc"],
+                record["local_date"],
+                record["tz_offset_mins"],
+                record["description"],
+                record["amount"],
+                record["unit"],
+                record["carbs_g"],
+                record["protein_g"],
+                record["fat_g"],
+                record["calories_kcal"],
+                record["meal_context"],
+                record["location_label"],
+                record["latitude"],
+                record["longitude"],
+                record["source"],
+                record["external_food_id"],
+                record["notes"],
+                record["created_at"],
+                record["updated_at"],
+            ),
+        )
+    return record
+
+
+def get_food_entry(user_sub: str, entry_id: str) -> dict | None:
+    with analytics_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM food_entries WHERE id = ? AND user_sub = ?",
+            (entry_id, user_sub),
+        ).fetchone()
+    return _normalize_food_entry_row(dict(row)) if row else None
+
+
+def list_food_entries(
+    user_sub: str,
+    *,
+    local_date: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    clauses = ["user_sub = ?"]
+    params: list = [user_sub]
+    if local_date:
+        clauses.append("local_date = ?")
+        params.append(local_date)
+    else:
+        if start_date:
+            clauses.append("local_date >= ?")
+            params.append(start_date)
+        if end_date:
+            clauses.append("local_date <= ?")
+            params.append(end_date)
+    safe_limit = max(1, min(int(limit or 100), 500))
+    params.append(safe_limit)
+    sql = f"""
+        SELECT * FROM food_entries
+        WHERE {' AND '.join(clauses)}
+        ORDER BY logged_at_utc DESC, created_at DESC
+        LIMIT ?
+    """
+    with analytics_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [_normalize_food_entry_row(dict(r)) for r in rows]
+
+
+def update_food_entry(user_sub: str, entry_id: str, updates: dict) -> dict | None:
+    existing = get_food_entry(user_sub, entry_id)
+    if not existing:
+        return None
+
+    description = str(updates.get("description", existing["description"]) or "").strip()[:240]
+    if not description:
+        raise ValueError("Food description is required")
+
+    logged_at_utc = str(updates.get("logged_at_utc", existing["logged_at_utc"]) or existing["logged_at_utc"]).strip()
+    local_date = str(updates.get("local_date", existing["local_date"]) or logged_at_utc[:10]).strip()[:10]
+    tz_offset_mins = int(updates["tz_offset_mins"]) if "tz_offset_mins" in updates and updates["tz_offset_mins"] is not None else existing["tz_offset_mins"]
+
+    meal_context = str(updates.get("meal_context", existing["meal_context"]) or "meal").strip().lower()
+    if meal_context not in VALID_MEAL_CONTEXTS:
+        meal_context = existing["meal_context"]
+
+    def _pick_float(key: str, min_val: float | None = None, max_val: float | None = None):
+        if key not in updates:
+            return existing.get(key)
+        return _clean_opt_float(updates.get(key), min_val=min_val, max_val=max_val)
+
+    def _pick_str(key: str, max_len: int):
+        if key not in updates:
+            return existing.get(key)
+        return str(updates.get(key) or "").strip()[:max_len] or None
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated = {
+        **existing,
+        "logged_at_utc": logged_at_utc,
+        "local_date": local_date,
+        "tz_offset_mins": tz_offset_mins,
+        "description": description,
+        "amount": _pick_float("amount", min_val=0.0, max_val=100000.0),
+        "unit": _pick_str("unit", 40),
+        "carbs_g": _pick_float("carbs_g", min_val=0.0, max_val=2000.0),
+        "protein_g": _pick_float("protein_g", min_val=0.0, max_val=1000.0),
+        "fat_g": _pick_float("fat_g", min_val=0.0, max_val=1000.0),
+        "calories_kcal": _pick_float("calories_kcal", min_val=0.0, max_val=20000.0),
+        "meal_context": meal_context,
+        "location_label": _pick_str("location_label", 160),
+        "latitude": _pick_float("latitude", min_val=-90.0, max_val=90.0),
+        "longitude": _pick_float("longitude", min_val=-180.0, max_val=180.0),
+        "notes": _pick_str("notes", 500),
+        "updated_at": now_iso,
+    }
+
+    with analytics_conn() as conn:
+        conn.execute(
+            """
+            UPDATE food_entries SET
+                logged_at_utc = ?,
+                local_date = ?,
+                tz_offset_mins = ?,
+                description = ?,
+                amount = ?,
+                unit = ?,
+                carbs_g = ?,
+                protein_g = ?,
+                fat_g = ?,
+                calories_kcal = ?,
+                meal_context = ?,
+                location_label = ?,
+                latitude = ?,
+                longitude = ?,
+                notes = ?,
+                updated_at = ?
+            WHERE id = ? AND user_sub = ?
+            """,
+            (
+                updated["logged_at_utc"],
+                updated["local_date"],
+                updated["tz_offset_mins"],
+                updated["description"],
+                updated["amount"],
+                updated["unit"],
+                updated["carbs_g"],
+                updated["protein_g"],
+                updated["fat_g"],
+                updated["calories_kcal"],
+                updated["meal_context"],
+                updated["location_label"],
+                updated["latitude"],
+                updated["longitude"],
+                updated["notes"],
+                updated["updated_at"],
+                entry_id,
+                user_sub,
+            ),
+        )
+    return updated
+
+
+def delete_food_entry(user_sub: str, entry_id: str) -> bool:
+    with analytics_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM food_entries WHERE id = ? AND user_sub = ?",
+            (entry_id, user_sub),
+        )
+    return cursor.rowcount > 0
+
+
+def search_prior_foods(user_sub: str, query: str = "", limit: int = 12) -> list[dict]:
+    """Aggregate a user's previously logged foods ranked by frequency and recency."""
+    q = (query or "").strip().lower()
+    safe_limit = max(1, min(int(limit or 12), 50))
+    with analytics_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT description, amount, unit, carbs_g, protein_g, fat_g, calories_kcal,
+                   meal_context, location_label, external_food_id, logged_at_utc
+            FROM food_entries
+            WHERE user_sub = ?
+            ORDER BY logged_at_utc DESC, created_at DESC
+            LIMIT 1000
+            """,
+            (user_sub,),
+        ).fetchall()
+
+    grouped: dict[str, dict] = {}
+    for raw in rows:
+        r = dict(raw)
+        desc = (r.get("description") or "").strip()
+        if not desc:
+            continue
+        key = desc.lower()
+        if q and q not in key:
+            continue
+        if key not in grouped:
+            grouped[key] = {
+                "description": desc,
+                "amount": float(r["amount"]) if r.get("amount") is not None else 1.0,
+                "unit": r.get("unit") or "serving",
+                "carbs_g": float(r["carbs_g"]) if r.get("carbs_g") is not None else None,
+                "protein_g": float(r["protein_g"]) if r.get("protein_g") is not None else None,
+                "fat_g": float(r["fat_g"]) if r.get("fat_g") is not None else None,
+                "calories_kcal": float(r["calories_kcal"]) if r.get("calories_kcal") is not None else None,
+                "meal_context": r.get("meal_context") or "meal",
+                "last_location_label": r.get("location_label"),
+                "external_food_id": r.get("external_food_id"),
+                "last_logged_at": r["logged_at_utc"],
+                "use_count": 1,
+                "source": "prior_recall",
+            }
+        else:
+            grouped[key]["use_count"] += 1
+
+    items = list(grouped.values())
+    if q:
+        # Prefix matches first, then higher usage count, then most recent
+        items.sort(
+            key=lambda x: (
+                0 if x["description"].lower().startswith(q) else 1,
+                -x["use_count"],
+                x["last_logged_at"],
+            )
+        )
+        # Re-sort ties cleanly so newer last_logged_at comes first
+        items.sort(key=lambda x: x["last_logged_at"], reverse=True)
+        items.sort(key=lambda x: x["use_count"], reverse=True)
+        items.sort(key=lambda x: 0 if x["description"].lower().startswith(q) else 1)
+    else:
+        items.sort(key=lambda x: x["last_logged_at"], reverse=True)
+        items.sort(key=lambda x: x["use_count"], reverse=True)
+
+    return items[:safe_limit]
+
+
+def list_recent_food_locations(user_sub: str, limit: int = 8) -> list[dict]:
+    """Return a user's distinct previously logged food locations ranked by frequency and recency."""
+    safe_limit = max(1, min(int(limit or 8), 30))
+    with analytics_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT location_label, latitude, longitude, logged_at_utc
+            FROM food_entries
+            WHERE user_sub = ? AND location_label IS NOT NULL AND TRIM(location_label) != ''
+            ORDER BY logged_at_utc DESC, created_at DESC
+            LIMIT 500
+            """,
+            (user_sub,),
+        ).fetchall()
+
+    grouped: dict[str, dict] = {}
+    for raw in rows:
+        r = dict(raw)
+        label = (r.get("location_label") or "").strip()
+        if not label:
+            continue
+        key = label.lower()
+        if key not in grouped:
+            grouped[key] = {
+                "location_label": label,
+                "latitude": float(r["latitude"]) if r.get("latitude") is not None else None,
+                "longitude": float(r["longitude"]) if r.get("longitude") is not None else None,
+                "last_logged_at": r["logged_at_utc"],
+                "use_count": 1,
+            }
+        else:
+            grouped[key]["use_count"] += 1
+            if grouped[key]["latitude"] is None and r.get("latitude") is not None:
+                grouped[key]["latitude"] = float(r["latitude"])
+                grouped[key]["longitude"] = float(r["longitude"])
+
+    items = list(grouped.values())
+    items.sort(key=lambda x: x["last_logged_at"], reverse=True)
+    items.sort(key=lambda x: x["use_count"], reverse=True)
+    return items[:safe_limit]
