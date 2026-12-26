@@ -51,6 +51,7 @@ from analytics import (
     get_provider_coverage,
     upsert_provider_coverage,
     get_missing_coverage_dates,
+    list_food_entries,
 )
 from telemetry.garmin_epochs import (
     _is_garmin_rate_limit_error,
@@ -71,6 +72,7 @@ from telemetry.providers.garmin import (
     open_garmin_client,
 )
 from telemetry.providers.router import build_providers_router, provider_error_to_http
+from telemetry.food_router import build_food_router
 from telemetry.tandem_parser import (
     detect_and_parse_telemetry_csv,
 )
@@ -1108,6 +1110,10 @@ def daily_analysis_endpoint(
         "missing_dates": missing_dates,
         "in_progress_dates": [d for d in [date] if is_garmin_fetch_in_progress(user_sub, d)],
     }
+    result["food_entries"] = sorted(
+        list_food_entries(user_sub, local_date=date, limit=200),
+        key=lambda e: e.get("logged_at_utc") or "",
+    )
     return _json_with_cache(result, request, public=False)
 
 
@@ -1152,8 +1158,29 @@ def shared_walk_analysis_data(token: str, request: Request):
             local_date=target_date,
             linked_walks=linked_by_date.get(target_date, []),
         )
+        raw_foods = sorted(
+            list_food_entries(owner_sub, local_date=target_date, limit=200),
+            key=lambda e: e.get("logged_at_utc") or "",
+        )
+        sanitized_foods = [
+            {
+                "id": f["id"],
+                "logged_at_utc": f["logged_at_utc"],
+                "local_date": f["local_date"],
+                "description": f["description"],
+                "amount": f.get("amount"),
+                "unit": f.get("unit"),
+                "carbs_g": f.get("carbs_g"),
+                "protein_g": f.get("protein_g"),
+                "fat_g": f.get("fat_g"),
+                "calories_kcal": f.get("calories_kcal"),
+                "meal_context": f.get("meal_context"),
+            }
+            for f in raw_foods
+        ]
         result = {
             **daily_payload,
+            'food_entries': sanitized_foods,
             'share_type': 'daily',
             'user_settings': settings,
             'shared': True,
@@ -1503,6 +1530,7 @@ app.include_router(
         registry=default_registry,
     )
 )
+app.include_router(build_food_router(require_user=_require_user))
 
 
 @app.post("/api/garmin/login")

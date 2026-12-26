@@ -212,6 +212,11 @@ If `task` is installed:
   2. Register `NewProviderAdapter()` on `default_registry` in `backend/telemetry/providers/__init__.py`.
   3. Add unit tests with mocked upstream I/O under `backend/tests/`.
 
+### 9. Mobile Food Logging, Prior Food Recall & Hybrid Lookup (`008-mobile-food-logging`)
+- **Persistence & Router (`db.py`, `backend/telemetry/food_lookup.py`, `backend/telemetry/food_router.py`)**: `food_entries` table stores tenant-isolated entries (time, description, amount/unit, optional carbs/macros, `meal_context`, `location_label`, optional GPS `latitude`/`longitude`, notes) with cleanup in `delete_user_data()`. Exposes `/api/food/entries`, `/api/food/recent` (frequency + recency ranked prior foods and recent locations), `/api/food/lookup` (personal prior recall → built-in everyday/fueling catalog → live Open Food Facts with offline fallback), and `/api/food/reverse-geocode` (Nominatim with coordinate fallback).
+- **Timeline & Privacy**: `GET /api/daily/{date}/analysis` attaches `food_entries` for subtle orange markers and a Logged Food summary in `DailyAggregateView.jsx` without altering pump/CGM clinical metrics; public daily shares strip `latitude`, `longitude`, and `location_label`.
+- **Mobile-First UI & PWA**: `MobileBottomNav.jsx` (`<= 768px` fixed bottom bar), `FoodLogView.jsx` (hybrid search, 1-tap quick recall chips, `0.5×`–`2×` portion scaling, time chips, GPS + recent location chips, `/?view=food` shortcut), and `frontend/public/manifest.json`.
+
 ---
 
 ## 5. Workflow, Branching & Scope Discipline

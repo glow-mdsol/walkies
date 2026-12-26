@@ -12,6 +12,7 @@ The platform aligns and visualizes both **per-activity performance metrics** (he
 - **Personalized Heart Rate Reserve (`%HRR`) & Weight-Based Recovery**: Replaces generic HR defaults with ACSM Karvonen `%HRR` intensity zones using user-configured `max_hr` (or Tanaka `208 - 0.7 × age`), manual or Garmin-synced `resting_hr`, and optional `weight_kg` for concrete `0.4 g/kg` bedtime recovery carbohydrate estimates (Scott et al., 2021).
 
 - **24-Hour & Multi-Day Epochal Activity Correlation**: Ingests 15-minute Garmin intraday step counts, active time, heart rate, and activity classifications (`sedentary`, `walking`, `running`, `cycling`, `generic`) and correlates them with 24-hour CGM traces, IOB, and 1–2 hour post-activity lag glucose changes across 1-day, 7-day, 14-day, and 30-day rolling windows.
+- **One-Handed Mobile Food Logging**: Mobile-first PWA food & fueling logger with **1-Tap Log Now** tiles for prior foods (with `Undo` toast), hybrid lookup (personal history → built-in staples → Open Food Facts with offline fallback), quick **Time** (`Now / -15m / -30m / -1h`) and **Location / GPS** tagging, collapsible **More details** for retrospective carbs/macros/notes, and subtle orange food markers on the 24-hour CGM timeline (GPS/location stripped from public shares).
 - **Multi-Track Distance Alignment**: Synchronizes Garmin GPS and biometric tracks with CGM and insulin pump data along route distance, while deduplicating recorded FIT walks from intraday step epochs so steps are never double-counted.
 - **Generalized Diabetic Regimen & Unit Support**: Supports Closed-Loop Pump, Standard Pump, Multiple Daily Injections (MDI), Non-Insulin / Lifestyle, and Non-Diabetic CGM profiles, with user-selectable **`mmol/L` or `mg/dL`** display units across all charts, metrics, slopes, and clinical threshold settings.
 - **Multi-Provider Cloud Sync & CSV Import**:
@@ -73,6 +74,14 @@ Walkies separates **Exercise** (workout-focused analytics in emerald) and **Life
 ![Walkies 14-day lifestyle trends dashboard](img/lifestyle_trends.png)
 
 *Tracks rolling 7-, 14-, and 30-day step volume against daily Time in Range (`%TIR`), mean glucose, and active-step glycemic sensitivity.*
+
+---
+
+### Lifestyle Mode — One-Handed Quick Food Log (Dark Mode)
+
+![Walkies one-handed quick food log in dark mode](img/food_log.png)
+
+*Designed for fast, one-handed logging while walking or running: 1-tap favourite tiles log immediately with an `Undo` toast, a merged input handles both custom entries and hybrid nutrition lookup (prior foods, staples, Open Food Facts), and GPS/time chips keep entry minimal while carbs, macros, and notes stay tucked under **More details** for retrospective editing.*
 
 ---
 

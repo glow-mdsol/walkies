@@ -15,11 +15,14 @@ import {
   Settings,
   Sun,
   TrendingUp,
+  UtensilsCrossed,
   X,
 } from 'lucide-react'
 import WalkList from './components/WalkList'
 import WalkAnalysisView from './components/WalkAnalysisView'
 import DailyAggregateView from './components/DailyAggregateView'
+import FoodLogView from './components/FoodLogView'
+import MobileBottomNav from './components/MobileBottomNav'
 import UserSettings from './components/UserSettings'
 import RouteCompare from './components/RouteCompare'
 import LandingPage from './components/LandingPage'
@@ -47,7 +50,17 @@ function parseJwtPayload(token) {
   }
 }
 
+function isFoodShortcutUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('view') === 'food' || window.location.hash === '#food'
+  } catch {
+    return false
+  }
+}
+
 function getInitialAppMode() {
+  if (isFoodShortcutUrl()) return 'lifestyle'
   try {
     const saved = window.localStorage.getItem(APP_MODE_KEY)
     if (saved === 'exercise' || saved === 'lifestyle') return saved
@@ -72,7 +85,7 @@ export default function App() {
   // Dual-Mode Navigation State
   const [appMode, setAppMode] = useState(getInitialAppMode) // 'exercise' | 'lifestyle'
   const [exerciseTab, setExerciseTab] = useState('activities') // 'activities' | 'routes'
-  const [lifestyleTab, setLifestyleTab] = useState('daily') // 'daily' | 'trends'
+  const [lifestyleTab, setLifestyleTab] = useState(() => (isFoodShortcutUrl() ? 'food' : 'daily')) // 'daily' | 'trends' | 'food'
   const [selectedWalkId, setSelectedWalkId] = useState(null)
   const [returnToMode, setReturnToMode] = useState(null) // 'lifestyle' | null
 
@@ -328,6 +341,17 @@ export default function App() {
     setShowSettings(false)
     setSelectedWalkId(null)
     setReturnToMode(null)
+    if (nextMode === 'lifestyle' && lifestyleTab === 'food') {
+      setLifestyleTab('daily')
+    }
+  }
+
+  const handleOpenFoodLog = () => {
+    setAppMode('lifestyle')
+    setLifestyleTab('food')
+    setShowSettings(false)
+    setSelectedWalkId(null)
+    setReturnToMode(null)
   }
 
   const handleOpenWalk = (walkId, options = {}) => {
@@ -458,18 +482,30 @@ export default function App() {
           {/* Right: Compact Utility Cluster */}
           <div className="header-utils">
             {isAuthenticatedDashboard && (
-              <button
-                type="button"
-                className={`btn-header-pill${showSyncDrawer ? ' btn-header-pill--active' : ''}`}
-                onClick={() => setShowSyncDrawer(true)}
-                aria-label="Open provider sync"
-              >
-                <RefreshCw size={14} className={anySyncing ? 'icon-spin' : ''} />
-                <span className="hide-sm">{anySyncing ? 'Syncing' : 'Sync'}</span>
-                <span
-                  className={`sync-dot${hasExpiredProviders ? ' sync-dot--warn' : hasConnectedProviders ? '' : ' sync-dot--idle'}`}
-                />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`btn-header-pill${appMode === 'lifestyle' && lifestyleTab === 'food' && !showSettings ? ' btn-header-pill--active' : ''}`}
+                  onClick={handleOpenFoodLog}
+                  aria-label="Log food"
+                  title="Log food & fueling"
+                >
+                  <UtensilsCrossed size={14} />
+                  <span className="hide-sm">Food</span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn-header-pill${showSyncDrawer ? ' btn-header-pill--active' : ''}`}
+                  onClick={() => setShowSyncDrawer(true)}
+                  aria-label="Open provider sync"
+                >
+                  <RefreshCw size={14} className={anySyncing ? 'icon-spin' : ''} />
+                  <span className="hide-sm">{anySyncing ? 'Syncing' : 'Sync'}</span>
+                  <span
+                    className={`sync-dot${hasExpiredProviders ? ' sync-dot--warn' : hasConnectedProviders ? '' : ' sync-dot--idle'}`}
+                  />
+                </button>
+              </>
             )}
 
             <button
@@ -592,6 +628,14 @@ export default function App() {
                     >
                       <TrendingUp size={15} />
                       <span>Multi-Day Trends</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-subnav-tab${lifestyleTab === 'food' ? ' mode-subnav-tab--active' : ''}`}
+                      onClick={() => setLifestyleTab('food')}
+                    >
+                      <UtensilsCrossed size={15} />
+                      <span>Food Log</span>
                     </button>
                   </div>
 
@@ -741,6 +785,11 @@ export default function App() {
               onAddActivity={() => setImportDrawerMode('exercise')}
             />
           )
+        ) : lifestyleTab === 'food' ? (
+          <FoodLogView
+            apiFetch={apiFetch}
+            onFoodChanged={() => setLifestyleRefreshNonce((n) => n + 1)}
+          />
         ) : (
           <DailyAggregateView
             key={`lifestyle-${lifestyleRefreshNonce}`}
@@ -753,9 +802,27 @@ export default function App() {
               tab === 'garmin' ? handleOpenProviderReconnect('garmin') : openSettingsTab(tab || 'clinical')
             }
             onGarminSessionExpired={handleGarminSessionExpired}
+            onOpenFoodLog={handleOpenFoodLog}
           />
         )}
       </main>
+
+      {isAuthenticatedDashboard && (
+        <MobileBottomNav
+          activeSection={
+            showSettings
+              ? null
+              : appMode === 'exercise'
+                ? 'exercise'
+                : lifestyleTab === 'food'
+                  ? 'food'
+                  : 'lifestyle'
+          }
+          onSelectExercise={() => handleSwitchMode('exercise')}
+          onSelectLifestyle={() => handleSwitchMode('lifestyle')}
+          onSelectFood={handleOpenFoodLog}
+        />
+      )}
 
       {/* Slide-Over Drawers */}
       <SyncDrawer
