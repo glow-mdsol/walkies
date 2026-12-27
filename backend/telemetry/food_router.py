@@ -17,7 +17,11 @@ from analytics import (
     search_prior_foods,
     update_food_entry,
 )
-from telemetry.food_lookup import hybrid_food_lookup, reverse_geocode_location
+from telemetry.food_lookup import (
+    hybrid_food_lookup,
+    lookup_open_food_facts_barcode,
+    reverse_geocode_location,
+)
 
 logger = logging.getLogger("walkies")
 
@@ -162,6 +166,17 @@ def build_food_router(*, require_user: Callable) -> APIRouter:
             include_remote=include_remote,
             limit=limit,
         )
+
+    @router.get("/barcode/{barcode}")
+    def lookup_food_barcode(
+        barcode: str,
+        user: dict = Depends(require_user),
+    ):
+        _ = user
+        try:
+            return lookup_open_food_facts_barcode(barcode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/reverse-geocode")
     def reverse_geocode_endpoint(

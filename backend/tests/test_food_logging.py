@@ -319,3 +319,90 @@ def test_daily_timeline_and_shared_redaction_and_account_deletion(monkeypatch, t
     r_del_acct = client.delete("/api/user/account")
     assert r_del_acct.status_code == 200
     assert list_food_entries(user_sub) == []
+
+
+def test_barcode_lookup_found_cached_not_found_invalid_and_offline(monkeypatch, tmp_path):
+    user_sub = "food-barcode-user"
+    _use_user(monkeypatch, tmp_path, user_sub)
+    from telemetry import food_lookup
+
+    food_lookup._OFF_BARCODE_CACHE.clear()
+    client = TestClient(main.app)
+
+    # Invalid barcode returns 400
+    r_bad = client.get("/api/food/barcode/1234")
+    assert r_bad.status_code == 400
+
+    # Found product via Open Food Facts v2 API (and cached on repeat call)
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.raise_for_status.return_value = None
+    fake_resp.json.return_value = {
+        "status": 1,
+        "product": {
+            "code": "5000159461122",
+            "product_name": "GO Isotonic Energy Gel Orange",
+            "brands": "SiS",
+            "serving_size": "60 ml",
+            "nutriments": {
+                "carbohydrates_serving": 22.0,
+                "proteins_serving": 0.0,
+                "fat_serving": 0.0,
+                "energy-kcal_serving": 87.0,
+            },
+        },
+    }
+    fake_http = MagicMock()
+    fake_http.__enter__.return_value = fake_http
+    fake_http.get.return_value = fake_resp
+
+    with patch("telemetry.food_lookup.httpx.Client", return_value=fake_http):
+        r1 = client.get("/api/food/barcode/5000-159-461-122")
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["barcode"] == "5000159461122"
+        assert body["found"] is True
+        assert body["remote_ok"] is True
+        assert body["item"]["description"] == "GO Isotonic Energy Gel Orange (SiS)"
+        assert body["item"]["carbs_g"] == 22.0
+        assert body["item"]["amount"] == 60.0
+        assert body["item"]["unit"] == "ml"
+        assert body["item"]["external_food_id"] == "off:5000159461122"
+
+        # Second call served from cache
+        r2 = client.get("/api/food/barcode/5000159461122")
+        assert r2.status_code == 200
+        assert r2.json()["found"] is True
+        assert fake_http.get.call_count == 1
+
+    # Not found (status 0)
+    nf_resp = MagicMock()
+    nf_resp.status_code = 200
+    nf_resp.raise_for_status.return_value = None
+    nf_resp.json.return_value = {"status": 0}
+    nf_http = MagicMock()
+    nf_http.__enter__.return_value = nf_http
+    nf_http.get.return_value = nf_resp
+    with patch("telemetry.food_lookup.httpx.Client", return_value=nf_http):
+        r_nf = client.get("/api/food/barcode/0000000000000")
+        assert r_nf.status_code == 200
+        assert r_nf.json() == {
+            "barcode": "0000000000000",
+            "found": False,
+            "item": None,
+            "remote_ok": True,
+        }
+
+    # Offline / timeout fallback
+    fail_http = MagicMock()
+    fail_http.__enter__.return_value = fail_http
+    fail_http.get.side_effect = RuntimeError("network down")
+    with patch("telemetry.food_lookup.httpx.Client", return_value=fail_http):
+        r_off = client.get("/api/food/barcode/9999999999999")
+        assert r_off.status_code == 200
+        assert r_off.json() == {
+            "barcode": "9999999999999",
+            "found": False,
+            "item": None,
+            "remote_ok": False,
+        }

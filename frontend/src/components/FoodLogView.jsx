@@ -13,6 +13,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  ScanBarcode,
   Search,
   Sparkles,
   Trash2,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react'
 import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
+import BarcodeScannerModal from './BarcodeScannerModal'
 
 const MEAL_CONTEXTS = [
   { value: 'meal', label: 'Meal' },
@@ -126,6 +128,8 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
   const [showMoreDetails, setShowMoreDetails] = useState(false)
   const [saving, setSaving] = useState(false)
   const [quickLoggingKey, setQuickLoggingKey] = useState(null)
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [barcodeLoading, setBarcodeLoading] = useState(false)
 
   // Base reference values for portion multiplier buttons (0.5x / 1x / 1.5x / 2x)
   const [portionBase, setPortionBase] = useState(null)
@@ -465,6 +469,38 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     }
   }
 
+  const handleBarcodeDetected = useCallback(
+    async (barcode) => {
+      setScannerOpen(false)
+      setBarcodeLoading(true)
+      try {
+        const res = await apiFetch(`/api/food/barcode/${encodeURIComponent(barcode)}`)
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.detail || 'Barcode lookup failed')
+        if (!data.remote_ok) {
+          toast.warning('Offline', 'Open Food Facts is unavailable right now — enter the food manually.')
+          return
+        }
+        if (!data.found || !data.item) {
+          toast.warning('Product not found', `No Open Food Facts match for barcode ${barcode}.`)
+          return
+        }
+        applyFoodTemplate(data.item, 'open_food_facts')
+        setLookupOpen(false)
+        toast.success(
+          `Found ${data.item.description}`,
+          data.item.carbs_g != null ? `${data.item.carbs_g}g carbs — tap Log Food to save.` : 'Tap Log Food to save.',
+        )
+      } catch (err) {
+        toast.error('Barcode lookup failed', err.message)
+      } finally {
+        setBarcodeLoading(false)
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [apiFetch, toast],
+  )
+
   const handleEditEntry = (entry) => {
     setEditingId(entry.id)
     setDescription(entry.description || '')
@@ -589,39 +625,52 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
         {/* Merged Entry & Hybrid Search Form */}
         <form onSubmit={handleSubmit} className="food-form">
           <div className="food-lookup-box" ref={lookupBoxRef}>
-            <div className="food-search-input-wrap">
-              <Search size={16} className="food-search-icon" />
-              <input
-                id="food-description"
-                type="search"
-                className="food-search-input"
-                placeholder="What did you eat? (e.g. banana, gel, porridge)"
-                value={description}
-                onFocus={() => setLookupOpen(true)}
-                onChange={(e) => {
-                  setDescription(e.target.value)
-                  setSource('manual')
-                  setLookupOpen(true)
-                }}
-                aria-label="What did you eat or drink?"
-                autoComplete="off"
-                required
-              />
-              {lookupLoading ? (
-                <Loader2 size={15} className="icon-spin food-search-right" />
-              ) : description ? (
-                <button
-                  type="button"
-                  className="food-search-clear"
-                  aria-label="Clear food input"
-                  onClick={() => {
-                    setDescription('')
-                    setLookupOpen(false)
+            <div className="food-input-action-row">
+              <div className="food-search-input-wrap" style={{ flex: 1, minWidth: 0 }}>
+                <Search size={16} className="food-search-icon" />
+                <input
+                  id="food-description"
+                  type="search"
+                  className="food-search-input"
+                  placeholder="What did you eat? (e.g. banana, gel)"
+                  value={description}
+                  onFocus={() => setLookupOpen(true)}
+                  onChange={(e) => {
+                    setDescription(e.target.value)
+                    setSource('manual')
+                    setLookupOpen(true)
                   }}
-                >
-                  <X size={15} />
-                </button>
-              ) : null}
+                  aria-label="What did you eat or drink?"
+                  autoComplete="off"
+                  required
+                />
+                {lookupLoading ? (
+                  <Loader2 size={15} className="icon-spin food-search-right" />
+                ) : description ? (
+                  <button
+                    type="button"
+                    className="food-search-clear"
+                    aria-label="Clear food input"
+                    onClick={() => {
+                      setDescription('')
+                      setLookupOpen(false)
+                    }}
+                  >
+                    <X size={15} />
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="btn-secondary food-scan-btn"
+                onClick={() => setScannerOpen(true)}
+                disabled={barcodeLoading}
+                aria-label="Scan barcode"
+                title="Scan barcode"
+              >
+                {barcodeLoading ? <Loader2 size={18} className="icon-spin" /> : <ScanBarcode size={18} />}
+                <span className="food-scan-label">{barcodeLoading ? 'Lookup…' : 'Scan'}</span>
+              </button>
             </div>
 
             {lookupOpen && (description.trim() || lookupResults.prior.length > 0) && (
@@ -1071,6 +1120,12 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
           </div>
         )}
       </section>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleBarcodeDetected}
+      />
     </div>
   )
 }
