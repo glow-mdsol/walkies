@@ -1970,6 +1970,93 @@ button, input, select, textarea {
   position: relative;
 }
 
+.food-input-action-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.45rem;
+}
+
+.food-scan-btn {
+  min-height: 46px;
+  padding: 0 0.85rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.food-barcode-overlay {
+  padding: 1rem;
+  z-index: 90;
+}
+
+.food-barcode-modal {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+}
+
+.food-barcode-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.food-barcode-stage {
+  position: relative;
+  min-height: 210px;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.food-barcode-reader {
+  width: 100%;
+}
+
+.food-barcode-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 0.88rem;
+}
+
+.food-barcode-error {
+  padding: 0.75rem 0.9rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--status-warn);
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+.food-barcode-manual {
+  display: flex;
+  gap: 0.45rem;
+  align-items: stretch;
+}
+
+.food-barcode-manual input {
+  flex: 1;
+  min-width: 0;
+}
+
 .food-search-input-wrap {
   position: relative;
   display: flex;
@@ -2361,6 +2448,14 @@ button, input, select, textarea {
 
   .food-submit-bar {
     bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .food-scan-label {
+    display: none;
+  }
+
+  .food-scan-btn {
+    padding: 0 0.75rem;
   }
 }
 

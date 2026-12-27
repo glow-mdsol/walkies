@@ -14,11 +14,13 @@ from analytics import search_prior_foods
 logger = logging.getLogger("walkies")
 
 OPEN_FOOD_FACTS_SEARCH_URL = "https://world.openfoodfacts.org/cgi/search.pl"
+OPEN_FOOD_FACTS_PRODUCT_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
 USER_AGENT = "Walkies/1.0 (+https://github.com/glow-mdsol/walkies)"
 
 # Small in-memory TTL cache for Open Food Facts queries (query -> (expires_at, items))
 _OFF_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_OFF_BARCODE_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _OFF_CACHE_TTL_S = 600.0
 
 # Curated everyday meals + endurance/diabetes fueling staples (zero-latency offline catalog)
@@ -103,6 +105,100 @@ def search_builtin_foods(query: str, limit: int = 10) -> list[dict[str, Any]]:
     return matches[:limit]
 
 
+def _normalize_off_product(prod: dict[str, Any], *, fallback_code: str | None = None) -> dict[str, Any] | None:
+    """Normalize an Open Food Facts product payload into a Walkies food template."""
+    name = str(prod.get("product_name") or "").strip()
+    if not name:
+        return None
+    brand = str(prod.get("brands") or "").split(",")[0].strip()
+    display_name = f"{name} ({brand})" if brand and brand.lower() not in name.lower() else name
+    display_name = display_name[:180]
+
+    nutr = prod.get("nutriments") or {}
+    serving_size = prod.get("serving_size")
+    carbs_serving = _safe_float(nutr.get("carbohydrates_serving"))
+    carbs_100g = _safe_float(nutr.get("carbohydrates_100g"))
+    if carbs_serving is not None:
+        amount, unit = _parse_serving_amount_unit(serving_size)
+        carbs_g = carbs_serving
+        protein_g = _safe_float(nutr.get("proteins_serving"))
+        fat_g = _safe_float(nutr.get("fat_serving"))
+        kcal = _safe_float(nutr.get("energy-kcal_serving"))
+    else:
+        amount, unit = 100.0, "g"
+        carbs_g = carbs_100g
+        protein_g = _safe_float(nutr.get("proteins_100g"))
+        fat_g = _safe_float(nutr.get("fat_100g"))
+        kcal = _safe_float(nutr.get("energy-kcal_100g"))
+
+    code = str(prod.get("code") or fallback_code or "").strip()
+    return {
+        "description": display_name,
+        "brand": brand or None,
+        "serving_label": serving_size or "100 g",
+        "amount": amount,
+        "unit": unit,
+        "carbs_g": carbs_g,
+        "protein_g": protein_g,
+        "fat_g": fat_g,
+        "calories_kcal": kcal,
+        "meal_context": "snack",
+        "external_food_id": f"off:{code}" if code else None,
+        "source": "open_food_facts",
+    }
+
+
+def lookup_open_food_facts_barcode(barcode: str) -> dict[str, Any]:
+    """Look up a single food product by EAN/UPC barcode via Open Food Facts."""
+    digits = re.sub(r"\D+", "", str(barcode or ""))
+    if not (8 <= len(digits) <= 14):
+        raise ValueError("Barcode must be between 8 and 14 digits.")
+
+    now = time.monotonic()
+    if digits in _OFF_BARCODE_CACHE:
+        expires_at, cached_item = _OFF_BARCODE_CACHE[digits]
+        if expires_at > now:
+            return {
+                "barcode": digits,
+                "found": cached_item is not None,
+                "item": cached_item,
+                "remote_ok": True,
+            }
+
+    url = OPEN_FOOD_FACTS_PRODUCT_URL.format(barcode=digits)
+    try:
+        with httpx.Client(timeout=5.0, headers={"User-Agent": USER_AGENT}) as client:
+            resp = client.get(
+                url,
+                params={"fields": "code,product_name,brands,serving_size,nutriments"},
+            )
+            if resp.status_code == 404:
+                _OFF_BARCODE_CACHE[digits] = (now + _OFF_CACHE_TTL_S, None)
+                return {"barcode": digits, "found": False, "item": None, "remote_ok": True}
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        logger.warning(f"Open Food Facts barcode lookup failed for '{digits}': {exc}")
+        return {"barcode": digits, "found": False, "item": None, "remote_ok": False}
+
+    if payload.get("status") != 1 or not isinstance(payload.get("product"), dict):
+        if len(_OFF_BARCODE_CACHE) > 200:
+            _OFF_BARCODE_CACHE.clear()
+        _OFF_BARCODE_CACHE[digits] = (now + _OFF_CACHE_TTL_S, None)
+        return {"barcode": digits, "found": False, "item": None, "remote_ok": True}
+
+    item = _normalize_off_product(payload["product"], fallback_code=digits)
+    if len(_OFF_BARCODE_CACHE) > 200:
+        _OFF_BARCODE_CACHE.clear()
+    _OFF_BARCODE_CACHE[digits] = (now + _OFF_CACHE_TTL_S, item)
+    return {
+        "barcode": digits,
+        "found": item is not None,
+        "item": item,
+        "remote_ok": True,
+    }
+
+
 def search_open_food_facts(query: str, limit: int = 8) -> tuple[list[dict[str, Any]], bool]:
     """Search Open Food Facts (no API key required). Returns (items, remote_ok)."""
     q = (query or "").strip()
@@ -139,48 +235,14 @@ def search_open_food_facts(query: str, limit: int = 8) -> tuple[list[dict[str, A
     seen_names: set[str] = set()
 
     for prod in products:
-        name = str(prod.get("product_name") or "").strip()
-        if not name:
+        item = _normalize_off_product(prod)
+        if item is None:
             continue
-        brand = str(prod.get("brands") or "").split(",")[0].strip()
-        display_name = f"{name} ({brand})" if brand and brand.lower() not in name.lower() else name
-        display_name = display_name[:180]
-        norm_key = display_name.lower()
+        norm_key = item["description"].lower()
         if norm_key in seen_names:
             continue
-
-        nutr = prod.get("nutriments") or {}
-        serving_size = prod.get("serving_size")
-        carbs_serving = _safe_float(nutr.get("carbohydrates_serving"))
-        carbs_100g = _safe_float(nutr.get("carbohydrates_100g"))
-        if carbs_serving is not None:
-            amount, unit = _parse_serving_amount_unit(serving_size)
-            carbs_g = carbs_serving
-            protein_g = _safe_float(nutr.get("proteins_serving"))
-            fat_g = _safe_float(nutr.get("fat_serving"))
-            kcal = _safe_float(nutr.get("energy-kcal_serving"))
-        else:
-            amount, unit = 100.0, "g"
-            carbs_g = carbs_100g
-            protein_g = _safe_float(nutr.get("proteins_100g"))
-            fat_g = _safe_float(nutr.get("fat_100g"))
-            kcal = _safe_float(nutr.get("energy-kcal_100g"))
-
         seen_names.add(norm_key)
-        results.append({
-            "description": display_name,
-            "brand": brand or None,
-            "serving_label": serving_size or "100 g",
-            "amount": amount,
-            "unit": unit,
-            "carbs_g": carbs_g,
-            "protein_g": protein_g,
-            "fat_g": fat_g,
-            "calories_kcal": kcal,
-            "meal_context": "snack",
-            "external_food_id": f"off:{prod.get('code')}" if prod.get("code") else None,
-            "source": "open_food_facts",
-        })
+        results.append(item)
         if len(results) >= limit:
             break
 
