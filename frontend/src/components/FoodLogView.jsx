@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  CloudOff,
   Globe,
   History,
   Loader2,
@@ -12,6 +13,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScanBarcode,
   Search,
@@ -23,6 +25,21 @@ import {
 import { useToast } from '../context/ToastContext'
 import { useConfirm } from '../context/ConfirmContext'
 import BarcodeScannerModal from './BarcodeScannerModal'
+import {
+  cacheDailyEntries,
+  cacheRecentFoods,
+  enqueueFoodCreate,
+  enqueueFoodDelete,
+  generateClientUuid,
+  getPendingFoodOps,
+  isCoordinateLabel,
+  isNetworkError,
+  mergeEntriesWithOutbox,
+  readCachedDailyEntries,
+  readCachedRecentFoods,
+  removePendingOp,
+  summarizeFoodEntries,
+} from '../utils/foodOfflineQueue'
 
 const MEAL_CONTEXTS = [
   { value: 'meal', label: 'Meal' },
@@ -96,9 +113,16 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
   const [summary, setSummary] = useState({ total_carbs_g: 0, total_calories_kcal: 0 })
   const [loadingEntries, setLoadingEntries] = useState(false)
 
-  // Prior food recall & recent locations
-  const [priorFoods, setPriorFoods] = useState([])
-  const [recentLocations, setRecentLocations] = useState([])
+  // Prior food recall & recent locations (seeded from local cache for offline use)
+  const [priorFoods, setPriorFoods] = useState(() => readCachedRecentFoods().prior_foods)
+  const [recentLocations, setRecentLocations] = useState(() => readCachedRecentFoods().recent_locations)
+
+  // Offline / outbox sync state
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
+  const [pendingOps, setPendingOps] = useState(() => getPendingFoodOps())
+  const [syncingOutbox, setSyncingOutbox] = useState(false)
+  const flushingRef = useRef(false)
+  const [pendingBarcode, setPendingBarcode] = useState(null)
 
   // Hybrid food lookup state (bound to the unified description input)
   const [lookupOpen, setLookupOpen] = useState(false)
@@ -141,10 +165,13 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       const res = await apiFetch('/api/food/recent?limit=12')
       if (!res.ok) return
       const data = await res.json()
-      setPriorFoods(data.prior_foods || [])
-      setRecentLocations(data.recent_locations || [])
+      const priors = data.prior_foods || []
+      const locs = data.recent_locations || []
+      setPriorFoods(priors)
+      setRecentLocations(locs)
+      cacheRecentFoods(priors, locs)
     } catch {
-      // non-fatal
+      // keep cached prior foods when offline
     }
   }, [apiFetch])
 
@@ -156,10 +183,20 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
         const res = await apiFetch(`/api/food/entries?date=${encodeURIComponent(dateStr)}`)
         if (!res.ok) throw new Error('Could not load food entries')
         const data = await res.json()
-        setEntries(data.entries || [])
-        setSummary(data.summary || { total_carbs_g: 0, total_calories_kcal: 0 })
+        const serverEntries = data.entries || []
+        cacheDailyEntries(dateStr, serverEntries)
+        const merged = mergeEntriesWithOutbox(dateStr, serverEntries)
+        setEntries(merged)
+        setSummary(summarizeFoodEntries(merged))
       } catch (err) {
-        toast.error('Failed to load food log', err.message)
+        if (isNetworkError(err)) {
+          const cached = readCachedDailyEntries(dateStr)
+          const merged = mergeEntriesWithOutbox(dateStr, cached)
+          setEntries(merged)
+          setSummary(summarizeFoodEntries(merged))
+        } else {
+          toast.error('Failed to load food log', err.message)
+        }
       } finally {
         setLoadingEntries(false)
       }
@@ -167,13 +204,162 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     [apiFetch, toast],
   )
 
+  const refreshLocalDiary = useCallback((dateStr) => {
+    const cached = readCachedDailyEntries(dateStr)
+    const ops = getPendingFoodOps()
+    setPendingOps(ops)
+    const merged = mergeEntriesWithOutbox(dateStr, cached, ops)
+    setEntries(merged)
+    setSummary(summarizeFoodEntries(merged))
+  }, [])
+
+  const flushOutbox = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!apiFetch || flushingRef.current) return
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+      const ops = getPendingFoodOps()
+      if (ops.length === 0) return
+
+      flushingRef.current = true
+      setSyncingOutbox(true)
+      let syncedCount = 0
+      const touchedDates = new Set()
+
+      try {
+        for (const op of ops) {
+          try {
+            if (op.type === 'create') {
+              let payload = { ...op.payload }
+
+              // Lazy barcode enrichment if scanned while offline
+              if (op.pendingBarcode) {
+                try {
+                  const bRes = await apiFetch(`/api/food/barcode/${encodeURIComponent(op.pendingBarcode)}`)
+                  if (bRes.ok) {
+                    const bData = await bRes.json()
+                    if (bData.found && bData.item) {
+                      payload = {
+                        ...payload,
+                        description: bData.item.description || payload.description,
+                        amount: payload.amount ?? bData.item.amount,
+                        unit: payload.unit || bData.item.unit,
+                        carbs_g: payload.carbs_g ?? bData.item.carbs_g,
+                        protein_g: payload.protein_g ?? bData.item.protein_g,
+                        fat_g: payload.fat_g ?? bData.item.fat_g,
+                        calories_kcal: payload.calories_kcal ?? bData.item.calories_kcal,
+                        source: 'open_food_facts',
+                        external_food_id: bData.item.external_food_id || payload.external_food_id,
+                      }
+                    }
+                  }
+                } catch {
+                  // proceed with raw entry if enrichment fails
+                }
+              }
+
+              // Lazy reverse-geocode if logged with raw offline GPS coordinates
+              if (
+                payload.latitude != null &&
+                payload.longitude != null &&
+                (!payload.location_label || isCoordinateLabel(payload.location_label))
+              ) {
+                try {
+                  const gRes = await apiFetch(
+                    `/api/food/reverse-geocode?lat=${payload.latitude}&lon=${payload.longitude}`,
+                  )
+                  if (gRes.ok) {
+                    const gData = await gRes.json()
+                    if (gData.resolved && gData.location_label) {
+                      payload.location_label = gData.location_label
+                    }
+                  }
+                } catch {
+                  // keep raw coordinate label
+                }
+              }
+
+              const res = await apiFetch('/api/food/entries', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              })
+              if (!res.ok) {
+                if (res.status >= 400 && res.status < 500) {
+                  removePendingOp(op.opId)
+                  continue
+                }
+                break
+              }
+              removePendingOp(op.opId)
+              syncedCount += 1
+              if (payload.local_date) touchedDates.add(payload.local_date)
+            } else if (op.type === 'delete') {
+              const res = await apiFetch(`/api/food/entries/${encodeURIComponent(op.id)}`, {
+                method: 'DELETE',
+              })
+              if (res.ok || res.status === 404) {
+                removePendingOp(op.opId)
+                syncedCount += 1
+              } else if (res.status >= 500) {
+                break
+              }
+            }
+          } catch (err) {
+            if (isNetworkError(err)) break
+          }
+        }
+      } finally {
+        flushingRef.current = false
+        setSyncingOutbox(false)
+        setPendingOps(getPendingFoodOps())
+      }
+
+      if (syncedCount > 0) {
+        if (!silent) {
+          toast.success(
+            `Synced ${syncedCount} offline ${syncedCount === 1 ? 'entry' : 'entries'}`,
+            'Your food log is up to date.',
+          )
+        }
+        fetchEntries(selectedDate)
+        fetchRecent()
+        onFoodChanged?.()
+      } else if (touchedDates.size > 0) {
+        fetchEntries(selectedDate)
+      }
+    },
+    [apiFetch, selectedDate, fetchEntries, fetchRecent, onFoodChanged, toast],
+  )
+
   useEffect(() => {
     fetchRecent()
-  }, [fetchRecent])
+    flushOutbox({ silent: true })
+  }, [fetchRecent, flushOutbox])
 
   useEffect(() => {
     fetchEntries(selectedDate)
   }, [selectedDate, fetchEntries])
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true)
+      flushOutbox()
+    }
+    const onOffline = () => setIsOnline(false)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        flushOutbox({ silent: true })
+      }
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [flushOutbox])
 
   // Close lookup dropdown on outside click
   useEffect(() => {
@@ -241,6 +427,7 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
     setNotes('')
     setSource('manual')
     setExternalFoodId(null)
+    setPendingBarcode(null)
     setPortionBase(null)
     setActiveMultiplier(1)
     setLookupOpen(false)
@@ -346,31 +533,31 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       return
     }
     setSaving(true)
+    const localDt = loggedAtLocal ? new Date(loggedAtLocal) : new Date()
+    const validDt = Number.isNaN(localDt.getTime()) ? new Date() : localDt
+    const entryLocalDate = toLocalDateIso(validDt)
+    const payload = {
+      id: editingId || generateClientUuid(),
+      description: cleanDesc,
+      amount: amount !== '' ? Number(amount) : null,
+      unit: unit || null,
+      carbs_g: carbsG !== '' ? Number(carbsG) : null,
+      protein_g: proteinG !== '' ? Number(proteinG) : null,
+      fat_g: fatG !== '' ? Number(fatG) : null,
+      calories_kcal: caloriesKcal !== '' ? Number(caloriesKcal) : null,
+      meal_context: mealContext,
+      logged_at_utc: validDt.toISOString(),
+      local_date: entryLocalDate,
+      tz_offset_mins: -validDt.getTimezoneOffset(),
+      location_label: locationLabel.trim() || null,
+      latitude,
+      longitude,
+      notes: notes.trim() || null,
+      source,
+      external_food_id: externalFoodId,
+    }
+
     try {
-      const localDt = loggedAtLocal ? new Date(loggedAtLocal) : new Date()
-      const validDt = Number.isNaN(localDt.getTime()) ? new Date() : localDt
-      const entryLocalDate = toLocalDateIso(validDt)
-
-      const payload = {
-        description: cleanDesc,
-        amount: amount !== '' ? Number(amount) : null,
-        unit: unit || null,
-        carbs_g: carbsG !== '' ? Number(carbsG) : null,
-        protein_g: proteinG !== '' ? Number(proteinG) : null,
-        fat_g: fatG !== '' ? Number(fatG) : null,
-        calories_kcal: caloriesKcal !== '' ? Number(caloriesKcal) : null,
-        meal_context: mealContext,
-        logged_at_utc: validDt.toISOString(),
-        local_date: entryLocalDate,
-        tz_offset_mins: -validDt.getTimezoneOffset(),
-        location_label: locationLabel.trim() || null,
-        latitude,
-        longitude,
-        notes: notes.trim() || null,
-        source,
-        external_food_id: externalFoodId,
-      }
-
       const url = editingId ? `/api/food/entries/${encodeURIComponent(editingId)}` : '/api/food/entries'
       const method = editingId ? 'PUT' : 'POST'
       const res = await apiFetch(url, {
@@ -391,7 +578,18 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       fetchRecent()
       onFoodChanged?.()
     } catch (err) {
-      toast.error('Could not save food entry', err.message)
+      if (!editingId && isNetworkError(err)) {
+        enqueueFoodCreate(payload, { pendingBarcode })
+        toast.info(
+          'Saved offline',
+          `${cleanDesc} will sync automatically when you're back online.`,
+        )
+        resetForm(false)
+        setSelectedDate(entryLocalDate)
+        refreshLocalDiary(entryLocalDate)
+      } else {
+        toast.error('Could not save food entry', err.message)
+      }
     } finally {
       setSaving(false)
     }
@@ -399,6 +597,13 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
 
   const handleUndoQuickLog = useCallback(
     async (entryId, targetDate) => {
+      const localCheck = getPendingFoodOps().some((op) => op.type === 'create' && op.id === entryId)
+      if (localCheck) {
+        enqueueFoodDelete(entryId)
+        toast.info('Removed quick log')
+        refreshLocalDiary(targetDate)
+        return
+      }
       try {
         const res = await apiFetch(`/api/food/entries/${encodeURIComponent(entryId)}`, {
           method: 'DELETE',
@@ -409,38 +614,45 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
         fetchRecent()
         onFoodChanged?.()
       } catch (err) {
-        toast.error('Could not undo', err.message)
+        if (isNetworkError(err)) {
+          enqueueFoodDelete(entryId)
+          toast.info('Queued removal offline')
+          refreshLocalDiary(targetDate)
+        } else {
+          toast.error('Could not undo', err.message)
+        }
       }
     },
-    [apiFetch, toast, fetchEntries, fetchRecent, onFoodChanged],
+    [apiFetch, toast, fetchEntries, fetchRecent, onFoodChanged, refreshLocalDiary],
   )
 
   const handleQuickLog = async (item, key) => {
     const cleanDesc = (item.description || '').trim()
     if (!cleanDesc || quickLoggingKey) return
     setQuickLoggingKey(key)
+    const now = new Date()
+    const entryLocalDate = toLocalDateIso(now)
+    const payload = {
+      id: generateClientUuid(),
+      description: cleanDesc,
+      amount: item.amount != null ? Number(item.amount) : 1,
+      unit: item.unit || 'serving',
+      carbs_g: item.carbs_g != null ? Number(item.carbs_g) : null,
+      protein_g: item.protein_g != null ? Number(item.protein_g) : null,
+      fat_g: item.fat_g != null ? Number(item.fat_g) : null,
+      calories_kcal: item.calories_kcal != null ? Number(item.calories_kcal) : null,
+      meal_context: item.meal_context || 'snack',
+      logged_at_utc: now.toISOString(),
+      local_date: entryLocalDate,
+      tz_offset_mins: -now.getTimezoneOffset(),
+      location_label: item.last_location_label || item.location_label || null,
+      latitude: item.latitude ?? null,
+      longitude: item.longitude ?? null,
+      notes: null,
+      source: 'prior_recall',
+      external_food_id: item.external_food_id || null,
+    }
     try {
-      const now = new Date()
-      const entryLocalDate = toLocalDateIso(now)
-      const payload = {
-        description: cleanDesc,
-        amount: item.amount != null ? Number(item.amount) : 1,
-        unit: item.unit || 'serving',
-        carbs_g: item.carbs_g != null ? Number(item.carbs_g) : null,
-        protein_g: item.protein_g != null ? Number(item.protein_g) : null,
-        fat_g: item.fat_g != null ? Number(item.fat_g) : null,
-        calories_kcal: item.calories_kcal != null ? Number(item.calories_kcal) : null,
-        meal_context: item.meal_context || 'snack',
-        logged_at_utc: now.toISOString(),
-        local_date: entryLocalDate,
-        tz_offset_mins: -now.getTimezoneOffset(),
-        location_label: item.last_location_label || item.location_label || null,
-        latitude: item.latitude ?? null,
-        longitude: item.longitude ?? null,
-        notes: null,
-        source: 'prior_recall',
-        external_food_id: item.external_food_id || null,
-      }
       const res = await apiFetch('/api/food/entries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -449,21 +661,31 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       const created = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(created.detail || 'Failed to log food')
 
-      const createdId = created.id ?? created.entry?.id
+      const createdId = created.id ?? created.entry?.id ?? payload.id
       toast.toast({
         type: 'success',
         title: `Logged ${cleanDesc}`,
         description: payload.carbs_g != null ? `${payload.carbs_g}g carbs · just now` : 'Just now',
-        action: createdId
-          ? { label: 'Undo', onClick: () => handleUndoQuickLog(createdId, entryLocalDate) }
-          : null,
+        action: { label: 'Undo', onClick: () => handleUndoQuickLog(createdId, entryLocalDate) },
       })
       setSelectedDate(entryLocalDate)
       fetchEntries(entryLocalDate)
       fetchRecent()
       onFoodChanged?.()
     } catch (err) {
-      toast.error('Could not quick-log', err.message)
+      if (isNetworkError(err)) {
+        enqueueFoodCreate(payload)
+        toast.toast({
+          type: 'info',
+          title: `Saved ${cleanDesc} offline`,
+          description: 'Will sync automatically when back online.',
+          action: { label: 'Undo', onClick: () => handleUndoQuickLog(payload.id, entryLocalDate) },
+        })
+        setSelectedDate(entryLocalDate)
+        refreshLocalDiary(entryLocalDate)
+      } else {
+        toast.error('Could not quick-log', err.message)
+      }
     } finally {
       setQuickLoggingKey(null)
     }
@@ -478,13 +700,21 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
         const data = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(data.detail || 'Barcode lookup failed')
         if (!data.remote_ok) {
-          toast.warning('Offline', 'Open Food Facts is unavailable right now — enter the food manually.')
+          setDescription(`Barcode ${barcode}`)
+          setExternalFoodId(`off:${barcode}`)
+          setPendingBarcode(barcode)
+          setSource('open_food_facts')
+          toast.info(
+            'Offline barcode queued',
+            'Tap Log Food now — we’ll look up nutrition when you’re back online.',
+          )
           return
         }
         if (!data.found || !data.item) {
           toast.warning('Product not found', `No Open Food Facts match for barcode ${barcode}.`)
           return
         }
+        setPendingBarcode(null)
         applyFoodTemplate(data.item, 'open_food_facts')
         setLookupOpen(false)
         toast.success(
@@ -492,7 +722,18 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
           data.item.carbs_g != null ? `${data.item.carbs_g}g carbs — tap Log Food to save.` : 'Tap Log Food to save.',
         )
       } catch (err) {
-        toast.error('Barcode lookup failed', err.message)
+        if (isNetworkError(err)) {
+          setDescription(`Barcode ${barcode}`)
+          setExternalFoodId(`off:${barcode}`)
+          setPendingBarcode(barcode)
+          setSource('open_food_facts')
+          toast.info(
+            'Offline barcode queued',
+            'Tap Log Food now — we’ll look up nutrition when you’re back online.',
+          )
+        } else {
+          toast.error('Barcode lookup failed', err.message)
+        }
       } finally {
         setBarcodeLoading(false)
       }
@@ -537,6 +778,13 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       tone: 'danger',
     })
     if (!ok) return
+    if (entry._pending) {
+      enqueueFoodDelete(entry.id)
+      toast.info('Removed pending entry')
+      if (editingId === entry.id) resetForm()
+      refreshLocalDiary(selectedDate)
+      return
+    }
     try {
       const res = await apiFetch(`/api/food/entries/${encodeURIComponent(entry.id)}`, {
         method: 'DELETE',
@@ -548,7 +796,14 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
       fetchRecent()
       onFoodChanged?.()
     } catch (err) {
-      toast.error('Delete failed', err.message)
+      if (isNetworkError(err)) {
+        enqueueFoodDelete(entry.id)
+        toast.info('Removal queued offline')
+        if (editingId === entry.id) resetForm()
+        refreshLocalDiary(selectedDate)
+      } else {
+        toast.error('Delete failed', err.message)
+      }
     }
   }
 
@@ -590,6 +845,31 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
             </button>
           )}
         </div>
+
+        {(!isOnline || pendingOps.length > 0) && (
+          <div className={`food-sync-banner${!isOnline ? ' food-sync-banner--offline' : ''}`}>
+            <span className="food-sync-banner-text">
+              <CloudOff size={14} />
+              <span>
+                {!isOnline ? 'Offline mode' : 'Online'}
+                {pendingOps.length > 0
+                  ? ` · ${pendingOps.length} ${pendingOps.length === 1 ? 'entry' : 'entries'} pending sync`
+                  : ' · entries will save locally'}
+              </span>
+            </span>
+            {isOnline && pendingOps.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary food-sync-now-btn"
+                onClick={() => flushOutbox()}
+                disabled={syncingOutbox}
+              >
+                <RefreshCw size={13} className={syncingOutbox ? 'icon-spin' : ''} />
+                <span>{syncingOutbox ? 'Syncing…' : 'Sync now'}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* One-Tap Instant Log Grid (hidden while editing) */}
         {!editingId && priorFoods.length > 0 && (
@@ -1060,6 +1340,11 @@ export default function FoodLogView({ apiFetch, onFoodChanged }) {
                     <span className="mono-num food-entry-time">{formatLocalTime(entry.logged_at_utc)}</span>
                     <strong className="food-entry-name">{entry.description}</strong>
                     <span className="badge-pill">{MEAL_CONTEXT_LABELS[entry.meal_context] || entry.meal_context}</span>
+                    {entry._pending && (
+                      <span className="badge-pill food-pending-badge">
+                        <CloudOff size={11} /> Pending sync
+                      </span>
+                    )}
                   </div>
 
                   <div className="food-entry-meta">

@@ -1963,7 +1963,14 @@ def create_food_entry(user_sub: str, entry: dict) -> dict:
     external_food_id = str(entry.get("external_food_id") or "").strip()[:120] or None
     notes = str(entry.get("notes") or "").strip()[:500] or None
 
-    entry_id = str(entry.get("id") or _uuid.uuid4())
+    raw_id = str(entry.get("id") or "").strip()[:64]
+    if raw_id:
+        existing = get_food_entry(user_sub, raw_id)
+        if existing is not None:
+            return existing
+        entry_id = raw_id
+    else:
+        entry_id = str(_uuid.uuid4())
     record = {
         "id": entry_id,
         "user_sub": user_sub,

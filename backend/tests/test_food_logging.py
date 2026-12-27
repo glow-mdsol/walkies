@@ -406,3 +406,35 @@ def test_barcode_lookup_found_cached_not_found_invalid_and_offline(monkeypatch, 
             "item": None,
             "remote_ok": False,
         }
+
+
+def test_food_entry_idempotent_client_id(monkeypatch, tmp_path):
+    user_sub = "food-idempotent-user"
+    _use_user(monkeypatch, tmp_path, user_sub)
+    delete_user_data(user_sub, [])
+    client = TestClient(main.app)
+
+    client_id = "offline-uuid-12345"
+    payload = {
+        "id": client_id,
+        "description": "Trail Flapjack",
+        "amount": 1,
+        "unit": "bar",
+        "carbs_g": 42.0,
+        "meal_context": "during_exercise",
+        "logged_at_utc": "2026-12-27T11:00:00Z",
+        "local_date": "2026-12-27",
+    }
+
+    r1 = client.post("/api/food/entries", json=payload)
+    assert r1.status_code == 201
+    assert r1.json()["entry"]["id"] == client_id
+
+    # Replaying the exact same client_id returns the existing row without duplicating
+    r2 = client.post("/api/food/entries", json={**payload, "description": "Trail Flapjack (dup)"})
+    assert r2.status_code == 201
+    assert r2.json()["entry"]["id"] == client_id
+    assert r2.json()["entry"]["description"] == "Trail Flapjack"
+
+    rows = list_food_entries(user_sub, local_date="2026-12-27")
+    assert len(rows) == 1
