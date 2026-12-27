@@ -2185,6 +2185,46 @@ button, input, select, textarea {
   border-top: 1px solid var(--border-muted);
 }
 
+.food-sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.8rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.food-sync-banner--offline {
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+.food-sync-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 600;
+}
+
+.food-sync-now-btn {
+  padding: 0.25rem 0.65rem;
+  font-size: 0.76rem;
+  min-height: 30px;
+}
+
+.food-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--status-warn);
+  border-color: var(--status-warn);
+}
+
 .food-quick-recall {
   display: flex;
   flex-direction: column;
