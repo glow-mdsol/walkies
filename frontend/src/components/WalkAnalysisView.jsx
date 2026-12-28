@@ -36,8 +36,10 @@ import {
   Home,
   Info,
   Link2,
+  MapPin,
   Pencil,
   Star,
+  UtensilsCrossed,
 } from 'lucide-react'
 import {
   MODALITY_OPTIONS,
@@ -609,6 +611,32 @@ export default function WalkAnalysisView({
   const modalitySource = payload.modality_source || data?.modality_source || 'auto'
   const isIndoor = Boolean(payload.is_indoor ?? data?.is_indoor)
   const isTimeAxis = payload.xAxisMode === 'time'
+  const activityFoodEntries = useMemo(() => data?.food_entries || [], [data])
+  const activityFoodMarkers = useMemo(() => {
+    const key = isTimeAxis ? 'elapsed_min' : 'distance_km'
+    return activityFoodEntries
+      .filter((entry) => entry.timing === 'during' && entry[key] != null)
+      .map((entry) => ({
+        id: entry.id,
+        x: Number(entry[key]),
+        label: entry.carbs_g != null ? `${Math.round(entry.carbs_g)}g` : entry.description.slice(0, 10),
+        entry,
+      }))
+  }, [activityFoodEntries, isTimeAxis])
+  const activityFoodStats = useMemo(() => {
+    const durationMin = Number(data?.metrics?.duration_min || data?.payload?.duration_min || 0)
+    let totalCarbs = 0
+    let duringCarbs = 0
+    for (const item of activityFoodEntries) {
+      if (item.carbs_g != null) {
+        const c = Number(item.carbs_g)
+        totalCarbs += c
+        if (item.timing === 'during') duringCarbs += c
+      }
+    }
+    const carbsPerHr = durationMin >= 10 && duringCarbs > 0 ? Math.round((duringCarbs / (durationMin / 60)) * 10) / 10 : null
+    return { totalCarbs: Math.round(totalCarbs * 10) / 10, duringCarbs: Math.round(duringCarbs * 10) / 10, carbsPerHr }
+  }, [activityFoodEntries, data])
   const xKey = isTimeAxis ? 'elapsed_min' : 'distance_km'
   const xUnit = isTimeAxis ? ' min' : ' km'
   const formatXTick = useCallback(
@@ -1712,6 +1740,23 @@ export default function WalkAnalysisView({
                   />
                 )
               })}
+              {activityFoodMarkers.map((fm) => (
+                <ReferenceLine
+                  key={`activity-food-${fm.id}`}
+                  x={fm.x}
+                  yAxisId="bg"
+                  stroke="#f97316"
+                  strokeWidth={1.6}
+                  strokeDasharray="3 3"
+                  label={{
+                    value: fm.label,
+                    position: 'insideTopRight',
+                    fill: '#f97316',
+                    fontSize: 10,
+                    fontWeight: 700,
+                  }}
+                />
+              ))}
               <Line yAxisId="bg" type="monotone" dataKey="bg" name={`BG (${glucoseUnit})`} stroke="#7d00b8" dot={false} strokeWidth={2} connectNulls />
               {hasInsulin && (
                 <>
@@ -1734,6 +1779,70 @@ export default function WalkAnalysisView({
         </ChartCard>
 
       </section>
+
+      {activityFoodEntries.length > 0 && (
+        <section className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap', marginBottom: '0.7rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <UtensilsCrossed size={16} style={{ color: '#f97316' }} />
+              <h2 style={{ margin: 0 }}>Fueling &amp; Food Around This Activity</h2>
+              <span className="badge-pill mono-num">
+                {activityFoodEntries.length} {activityFoodEntries.length === 1 ? 'item' : 'items'}
+                {activityFoodStats.totalCarbs > 0 ? ` · ${activityFoodStats.totalCarbs}g carbs` : ''}
+                {activityFoodStats.carbsPerHr != null ? ` · ${activityFoodStats.carbsPerHr}g/h during` : ''}
+              </span>
+            </div>
+          </div>
+          <div className="food-entries-list">
+            {activityFoodEntries.map((item) => {
+              const dt = new Date(item.logged_at_utc)
+              const timeStr = Number.isNaN(dt.getTime())
+                ? String(item.logged_at_utc || '').slice(11, 16)
+                : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              const timingLabel =
+                item.timing === 'pre'
+                  ? 'Pre-activity'
+                  : item.timing === 'during'
+                    ? 'During'
+                    : item.timing === 'post'
+                      ? 'Post-activity'
+                      : 'Same day'
+              return (
+                <div key={item.id} className="food-entry-row" style={{ padding: '0.58rem 0.8rem' }}>
+                  <div className="food-entry-main">
+                    <div className="food-entry-title-line">
+                      <span className="mono-num food-entry-time">{timeStr}</span>
+                      <strong className="food-entry-name">{item.description}</strong>
+                      <span className="badge-pill">{timingLabel}</span>
+                    </div>
+                    <div className="food-entry-meta">
+                      {item.amount != null && (
+                        <span className="mono-num">
+                          {item.amount} {item.unit || 'serving'}
+                        </span>
+                      )}
+                      {item.carbs_g != null && (
+                        <span className="mono-num food-entry-carbs">{item.carbs_g}g carbs</span>
+                      )}
+                      {item.timing === 'during' && (isTimeAxis ? item.elapsed_min : item.distance_km) != null && (
+                        <span className="mono-num">
+                          @ {isTimeAxis ? `${Number(item.elapsed_min).toFixed(0)} min` : `${Number(item.distance_km).toFixed(2)} km`}
+                        </span>
+                      )}
+                      {item.location_label && (
+                        <span className="food-entry-loc">
+                          <MapPin size={12} />
+                          <span>{item.location_label}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {hasBgInsights && (phaseRows.length > 0 || intensityRows.length > 0) && (
         <section className="card">

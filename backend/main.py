@@ -843,6 +843,132 @@ def backfill_walk_analytics(force: bool = False, user: dict = Depends(_require_u
     }
 
 
+def _sanitize_food_entry(entry: dict) -> dict:
+    """Strip private GPS coordinates and location_label for public share links."""
+    return {
+        "id": entry["id"],
+        "logged_at_utc": entry["logged_at_utc"],
+        "local_date": entry["local_date"],
+        "tz_offset_mins": entry.get("tz_offset_mins", 0),
+        "description": entry["description"],
+        "amount": entry.get("amount"),
+        "unit": entry.get("unit"),
+        "carbs_g": entry.get("carbs_g"),
+        "protein_g": entry.get("protein_g"),
+        "fat_g": entry.get("fat_g"),
+        "calories_kcal": entry.get("calories_kcal"),
+        "meal_context": entry.get("meal_context"),
+        "timing": entry.get("timing"),
+        "distance_km": entry.get("distance_km"),
+        "elapsed_min": entry.get("elapsed_min"),
+    }
+
+
+def _attach_range_food_summary(user_sub: str, result: dict, start_date: str, end_date: str) -> None:
+    """Attach per-day and aggregate logged food totals (no GPS/PII) to a daily range response."""
+    entries = list_food_entries(user_sub, start_date=start_date, end_date=end_date, limit=1000)
+    by_date: dict[str, list[dict]] = {}
+    for entry in entries:
+        d = entry.get("local_date")
+        if d:
+            by_date.setdefault(d, []).append(entry)
+
+    total_carbs = 0.0
+    total_kcal = 0.0
+    days_with_food = 0
+    for day_row in result.get("days") or []:
+        day_items = by_date.get(day_row.get("date"), [])
+        day_carbs = round(sum(float(i["carbs_g"]) for i in day_items if i.get("carbs_g") is not None), 1)
+        day_kcal = round(sum(float(i["calories_kcal"]) for i in day_items if i.get("calories_kcal") is not None), 1)
+        day_row["logged_food_count"] = len(day_items)
+        day_row["logged_carbs_g"] = day_carbs if day_items else 0.0
+        day_row["logged_calories_kcal"] = day_kcal if day_items else 0.0
+        if day_items:
+            days_with_food += 1
+            total_carbs += day_carbs
+            total_kcal += day_kcal
+
+    agg = result.setdefault("aggregate", {})
+    agg["total_logged_carbs_g"] = round(total_carbs, 1)
+    agg["total_logged_calories_kcal"] = round(total_kcal, 1)
+    agg["days_with_food_count"] = days_with_food
+    agg["avg_daily_carbs_g"] = round(total_carbs / days_with_food, 1) if days_with_food else None
+
+
+def _parse_utc_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _build_activity_food_entries(
+    user_sub: str,
+    date: str,
+    payload: dict,
+    *,
+    sanitize: bool = False,
+) -> list[dict]:
+    """Return food entries within [start-60m, end+60m] of an activity with chart alignment."""
+    series = payload.get("series") or []
+    timestamps = []
+    for row in series:
+        ts = _parse_utc_dt(row.get("time") or row.get("timestamp"))
+        if ts is not None:
+            timestamps.append((ts, row))
+
+    if timestamps:
+        timestamps.sort(key=lambda pair: pair[0])
+        act_start = timestamps[0][0]
+        act_end = timestamps[-1][0]
+        win_start = act_start - timedelta(minutes=60)
+        win_end = act_end + timedelta(minutes=60)
+        start_date = win_start.strftime("%Y-%m-%d")
+        end_date = win_end.strftime("%Y-%m-%d")
+        candidates = list_food_entries(user_sub, start_date=start_date, end_date=end_date, limit=300)
+    else:
+        act_start = None
+        act_end = None
+        win_start = None
+        win_end = None
+        candidates = list_food_entries(user_sub, local_date=date, limit=200)
+
+    matched: list[dict] = []
+    for entry in candidates:
+        e_dt = _parse_utc_dt(entry.get("logged_at_utc"))
+        enriched = dict(entry)
+        if act_start and act_end and e_dt:
+            if e_dt < win_start or e_dt > win_end:
+                continue
+            if e_dt < act_start:
+                enriched["timing"] = "pre"
+                enriched["distance_km"] = None
+                enriched["elapsed_min"] = None
+            elif e_dt > act_end:
+                enriched["timing"] = "post"
+                enriched["distance_km"] = None
+                enriched["elapsed_min"] = None
+            else:
+                enriched["timing"] = "during"
+                nearest = min(timestamps, key=lambda pair: abs((pair[0] - e_dt).total_seconds()))[1]
+                enriched["distance_km"] = nearest.get("distance_km")
+                enriched["elapsed_min"] = nearest.get("elapsed_min")
+        else:
+            enriched["timing"] = "day"
+            enriched["distance_km"] = None
+            enriched["elapsed_min"] = None
+
+        matched.append(_sanitize_food_entry(enriched) if sanitize else enriched)
+
+    matched.sort(key=lambda e: e.get("logged_at_utc") or "")
+    return matched
+
+
 @app.get('/api/activities/{walk_id}/analysis-data')
 @app.get('/api/walks/{walk_id}/analysis-data')
 def walk_analysis_data(walk_id: str, request: Request, user: dict = Depends(_require_user)):
@@ -867,6 +993,7 @@ def walk_analysis_data(walk_id: str, request: Request, user: dict = Depends(_req
         'metrics': metrics,
         'files': files,
         'user_settings': settings,
+        'food_entries': _build_activity_food_entries(user['sub'], date, payload, sanitize=False),
     }
     return _json_with_cache(result, request, public=False)
 
@@ -893,6 +1020,7 @@ def walk_analysis(walk_id: str, request: Request, user: dict = Depends(_require_
         'payload': payload,
         'metrics': metrics,
         'user_settings': settings,
+        'food_entries': _build_activity_food_entries(user['sub'], date, payload, sanitize=False),
     }
     return _json_with_cache(result, request, public=False)
 
@@ -1000,6 +1128,7 @@ def daily_range_analysis(
         "missing_dates": missing_dates,
         "in_progress_dates": [d for d in date_list if is_garmin_fetch_in_progress(user_sub, d)],
     }
+    _attach_range_food_summary(user_sub, result, date_list[0], date_list[-1])
     return _json_with_cache(result, request, public=False)
 
 
@@ -1162,22 +1291,7 @@ def shared_walk_analysis_data(token: str, request: Request):
             list_food_entries(owner_sub, local_date=target_date, limit=200),
             key=lambda e: e.get("logged_at_utc") or "",
         )
-        sanitized_foods = [
-            {
-                "id": f["id"],
-                "logged_at_utc": f["logged_at_utc"],
-                "local_date": f["local_date"],
-                "description": f["description"],
-                "amount": f.get("amount"),
-                "unit": f.get("unit"),
-                "carbs_g": f.get("carbs_g"),
-                "protein_g": f.get("protein_g"),
-                "fat_g": f.get("fat_g"),
-                "calories_kcal": f.get("calories_kcal"),
-                "meal_context": f.get("meal_context"),
-            }
-            for f in raw_foods
-        ]
+        sanitized_foods = [_sanitize_food_entry(f) for f in raw_foods]
         result = {
             **daily_payload,
             'food_entries': sanitized_foods,
@@ -1197,6 +1311,7 @@ def shared_walk_analysis_data(token: str, request: Request):
             end_date=end_d,
             linked_walks_by_date=linked_by_date,
         )
+        _attach_range_food_summary(owner_sub, range_payload, start_d, end_d)
         result = {
             **range_payload,
             'share_type': 'range',
@@ -1220,6 +1335,7 @@ def shared_walk_analysis_data(token: str, request: Request):
         'metrics': metrics,
         'files': files,
         'user_settings': settings,
+        'food_entries': _build_activity_food_entries(owner_sub, date, payload, sanitize=True),
         'shared': True,
     }
     return _json_with_cache(result, request, public=True)

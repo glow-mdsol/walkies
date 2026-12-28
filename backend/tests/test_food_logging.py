@@ -438,3 +438,90 @@ def test_food_entry_idempotent_client_id(monkeypatch, tmp_path):
 
     rows = list_food_entries(user_sub, local_date="2026-12-27")
     assert len(rows) == 1
+
+
+def test_activity_food_alignment_and_range_food_summary(monkeypatch, tmp_path):
+    from analytics import create_food_entry
+
+    user_sub = "food-analytics-user"
+    _use_user(monkeypatch, tmp_path, user_sub)
+    delete_user_data(user_sub, [])
+
+    # Pre-activity (09:30), during-activity (10:25), post-activity (11:30), out-of-window (15:00)
+    create_food_entry(
+        user_sub,
+        {
+            "description": "Banana",
+            "carbs_g": 27.0,
+            "calories_kcal": 105.0,
+            "logged_at_utc": "2026-12-27T09:30:00Z",
+            "local_date": "2026-12-27",
+            "location_label": "Home",
+            "latitude": 54.6,
+            "longitude": -3.1,
+        },
+    )
+    create_food_entry(
+        user_sub,
+        {
+            "description": "Energy Gel",
+            "carbs_g": 22.0,
+            "calories_kcal": 87.0,
+            "logged_at_utc": "2026-12-27T10:25:00Z",
+            "local_date": "2026-12-27",
+            "location_label": "Trail",
+        },
+    )
+    create_food_entry(
+        user_sub,
+        {
+            "description": "Chocolate Milk",
+            "carbs_g": 32.0,
+            "calories_kcal": 220.0,
+            "logged_at_utc": "2026-12-27T11:30:00Z",
+            "local_date": "2026-12-27",
+        },
+    )
+    create_food_entry(
+        user_sub,
+        {
+            "description": "Afternoon Cake",
+            "carbs_g": 45.0,
+            "calories_kcal": 300.0,
+            "logged_at_utc": "2026-12-27T15:00:00Z",
+            "local_date": "2026-12-27",
+        },
+    )
+
+    payload = {
+        "series": [
+            {"time": "2026-12-27T10:00:00Z", "distance_km": 0.0, "elapsed_min": 0.0},
+            {"time": "2026-12-27T10:30:00Z", "distance_km": 5.0, "elapsed_min": 30.0},
+            {"time": "2026-12-27T11:00:00Z", "distance_km": 10.0, "elapsed_min": 60.0},
+        ]
+    }
+    aligned = main._build_activity_food_entries(user_sub, "2026-12-27", payload, sanitize=False)
+    assert [e["description"] for e in aligned] == ["Banana", "Energy Gel", "Chocolate Milk"]
+    assert [e["timing"] for e in aligned] == ["pre", "during", "post"]
+    assert aligned[1]["distance_km"] == 5.0
+    assert aligned[1]["elapsed_min"] == 30.0
+    assert aligned[0]["location_label"] == "Home"
+
+    # Public share sanitization strips GPS and location_label
+    sanitized = main._build_activity_food_entries(user_sub, "2026-12-27", payload, sanitize=True)
+    assert "latitude" not in sanitized[0]
+    assert "longitude" not in sanitized[0]
+    assert "location_label" not in sanitized[0]
+
+    # Range summary attaches per-day and aggregate carbs
+    range_result = {
+        "days": [{"date": "2026-12-26"}, {"date": "2026-12-27"}],
+        "aggregate": {},
+    }
+    main._attach_range_food_summary(user_sub, range_result, "2026-12-26", "2026-12-27")
+    assert range_result["days"][0]["logged_food_count"] == 0
+    assert range_result["days"][1]["logged_food_count"] == 4
+    assert range_result["days"][1]["logged_carbs_g"] == 126.0
+    assert range_result["aggregate"]["total_logged_carbs_g"] == 126.0
+    assert range_result["aggregate"]["avg_daily_carbs_g"] == 126.0
+    assert range_result["aggregate"]["days_with_food_count"] == 1
