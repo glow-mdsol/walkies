@@ -339,6 +339,19 @@ export default function DailyAggregateView({
 
   const foodEntries = useMemo(() => dailyData?.food_entries || [], [dailyData])
 
+  const foodTotals = useMemo(() => {
+    let carbs = 0
+    let kcal = 0
+    for (const item of foodEntries) {
+      if (item.carbs_g != null) carbs += Number(item.carbs_g)
+      if (item.calories_kcal != null) kcal += Number(item.calories_kcal)
+    }
+    return {
+      carbs: Math.round(carbs * 10) / 10,
+      kcal: Math.round(kcal),
+    }
+  }, [foodEntries])
+
   const foodMarkers = useMemo(() => {
     if (!foodEntries.length || !chartEpochs.length) return []
     const validTimes = new Set(chartEpochs.map((e) => e.local_time))
@@ -357,6 +370,47 @@ export default function DailyAggregateView({
         return { id: entry.id, bucket, label: shortLabel, entry }
       })
       .filter(Boolean)
+  }, [foodEntries, chartEpochs])
+
+  const foodBgResponseById = useMemo(() => {
+    if (!foodEntries.length || !chartEpochs.length) return {}
+    const bgByMinute = new Map()
+    for (const ep of chartEpochs) {
+      if (ep.bg_avg_mmol == null || !ep.local_time) continue
+      const [hh, mm] = ep.local_time.split(':').map(Number)
+      if (Number.isFinite(hh) && Number.isFinite(mm)) {
+        bgByMinute.set(hh * 60 + mm, Number(ep.bg_avg_mmol))
+      }
+    }
+    if (bgByMinute.size === 0) return {}
+
+    const nearestBg = (targetMin) => {
+      let best = null
+      let bestDist = Infinity
+      for (const [m, bg] of bgByMinute.entries()) {
+        const dist = Math.abs(m - targetMin)
+        if (dist < bestDist && dist <= 30) {
+          bestDist = dist
+          best = bg
+        }
+      }
+      return best
+    }
+
+    const out = {}
+    for (const entry of foodEntries) {
+      const dt = new Date(entry.logged_at_utc)
+      if (Number.isNaN(dt.getTime())) continue
+      const offsetMins = Number(entry.tz_offset_mins || 0)
+      const localDt = new Date(dt.getTime() + offsetMins * 60 * 1000)
+      const baseMin = localDt.getUTCHours() * 60 + localDt.getUTCMinutes()
+      const startBg = nearestBg(baseMin)
+      const postBg = nearestBg(baseMin + 60)
+      if (startBg != null && postBg != null) {
+        out[entry.id] = Math.round((postBg - startBg) * 10) / 10
+      }
+    }
+    return out
   }, [foodEntries, chartEpochs])
 
   const rangeChartDays = useMemo(() => {
@@ -728,9 +782,16 @@ export default function DailyAggregateView({
           {(foodEntries.length > 0 || (!shareToken && onOpenFoodLog)) && (
             <section className="card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: foodEntries.length > 0 ? '0.75rem' : 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <UtensilsCrossed size={16} style={{ color: '#f97316' }} />
                   <h2 style={{ margin: 0 }}>Logged Food &amp; Fueling</h2>
+                  {foodEntries.length > 0 && (
+                    <span className="badge-pill mono-num">
+                      {foodEntries.length} {foodEntries.length === 1 ? 'item' : 'items'}
+                      {foodTotals.carbs > 0 ? ` · ${foodTotals.carbs}g carbs` : ''}
+                      {foodTotals.kcal > 0 ? ` · ${foodTotals.kcal} kcal` : ''}
+                    </span>
+                  )}
                 </div>
                 {!shareToken && onOpenFoodLog && (
                   <button
@@ -771,6 +832,18 @@ export default function DailyAggregateView({
                             )}
                             {item.carbs_g != null && (
                               <span className="mono-num food-entry-carbs">{item.carbs_g}g carbs</span>
+                            )}
+                            {foodBgResponseById[item.id] != null && (
+                              <span
+                                className="mono-num badge-pill"
+                                title="Glucose change ~60 minutes after logged time"
+                                style={{
+                                  fontSize: '0.72rem',
+                                  color: foodBgResponseById[item.id] >= 0 ? 'var(--status-warn)' : 'var(--status-ok)',
+                                }}
+                              >
+                                {formatGlucoseDelta(foodBgResponseById[item.id], unit)} @ 60m
+                              </span>
                             )}
                             {item.location_label && (
                               <span className="food-entry-loc">
@@ -1014,6 +1087,20 @@ export default function DailyAggregateView({
               </span>
               <span className="kpi-sub">Active step glycemic sensitivity</span>
             </div>
+
+            {(agg.days_with_food_count ?? 0) > 0 && (
+              <div className="kpi-card">
+                <span className="kpi-label">
+                  <UtensilsCrossed size={13} style={{ color: '#f97316' }} /> Logged Carbs
+                </span>
+                <span className="kpi-value">
+                  {agg.avg_daily_carbs_g != null ? `${agg.avg_daily_carbs_g.toFixed(0)}g` : '—'}
+                </span>
+                <span className="kpi-sub">
+                  Avg/logged day · {agg.total_logged_carbs_g ?? 0}g across {agg.days_with_food_count}d
+                </span>
+              </div>
+            )}
           </div>
 
           <section className="card">
@@ -1052,6 +1139,7 @@ export default function DailyAggregateView({
                     <th>Mean BG ({unit})</th>
                     <th>TIR (%)</th>
                     <th>Hypos</th>
+                    <th>Carbs (g)</th>
                     <th>Activities</th>
                   </tr>
                 </thead>
@@ -1077,6 +1165,9 @@ export default function DailyAggregateView({
                         {d.tir_pct != null ? `${d.tir_pct.toFixed(1)}%` : '—'}
                       </td>
                       <td className="mono-num">{d.hypos_count ?? 0}</td>
+                      <td className="mono-num">
+                        {d.logged_food_count > 0 ? `${Math.round(d.logged_carbs_g ?? 0)}g` : '—'}
+                      </td>
                       <td className="mono-num">{d.linked_walks_count ?? 0}</td>
                     </tr>
                   ))}

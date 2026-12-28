@@ -12,7 +12,8 @@ The platform aligns and visualizes both **per-activity performance metrics** (he
 - **Personalized Heart Rate Reserve (`%HRR`) & Weight-Based Recovery**: Replaces generic HR defaults with ACSM Karvonen `%HRR` intensity zones using user-configured `max_hr` (or Tanaka `208 - 0.7 × age`), manual or Garmin-synced `resting_hr`, and optional `weight_kg` for concrete `0.4 g/kg` bedtime recovery carbohydrate estimates (Scott et al., 2021).
 
 - **24-Hour & Multi-Day Epochal Activity Correlation**: Ingests 15-minute Garmin intraday step counts, active time, heart rate, and activity classifications (`sedentary`, `walking`, `running`, `cycling`, `generic`) and correlates them with 24-hour CGM traces, IOB, and 1–2 hour post-activity lag glucose changes across 1-day, 7-day, 14-day, and 30-day rolling windows.
-- **One-Handed Mobile Food Logging**: Mobile-first PWA food & fueling logger with **1-Tap Log Now** tiles for prior foods (with `Undo` toast), hybrid lookup (personal history → built-in staples → Open Food Facts with offline fallback), quick **Time** (`Now / -15m / -30m / -1h`) and **Location / GPS** tagging, collapsible **More details** for retrospective carbs/macros/notes, and subtle orange food markers on the 24-hour CGM timeline (GPS/location stripped from public shares).
+- **One-Handed Mobile Food Logging & Offline Support**: Mobile-first PWA food & fueling logger with **1-Tap Log Now** tiles for prior foods (with `Undo` toast), **Open Food Facts barcode scanning** (`html5-qrcode`), hybrid text lookup (personal history → built-in staples → Open Food Facts), quick **Time** (`Now / -15m / -30m / -1h`) and **Location / GPS** tagging, collapsible **More details** for retrospective carbs/macros/notes, and a **local-first offline outbox** (idempotent sync + lazy GPS/barcode enrichment when back online).
+- **Food & Fueling Analytics Overlays**: Aligns logged food entries onto the **24-hour CGM timeline** (orange dashed carb markers, daily totals, and post-food `+60m` glucose delta), **Multi-Day Living Trends** (`Logged Carbs` KPI and daily breakdown column), and **Activity Analysis** (`Pre` / `During` / `Post` fueling markers, total carbs, and `g/h during` rate on both outdoor distance and indoor time axes). GPS coordinates and `location_label` are stripped from all public share links.
 - **Multi-Track Distance Alignment**: Synchronizes Garmin GPS and biometric tracks with CGM and insulin pump data along route distance, while deduplicating recorded FIT walks from intraday step epochs so steps are never double-counted.
 - **Generalized Diabetic Regimen & Unit Support**: Supports Closed-Loop Pump, Standard Pump, Multiple Daily Injections (MDI), Non-Insulin / Lifestyle, and Non-Diabetic CGM profiles, with user-selectable **`mmol/L` or `mg/dL`** display units across all charts, metrics, slopes, and clinical threshold settings.
 - **Multi-Provider Cloud Sync & CSV Import**:
@@ -77,11 +78,19 @@ Walkies separates **Exercise** (workout-focused analytics in emerald) and **Life
 
 ---
 
-### Lifestyle Mode — One-Handed Quick Food Log (Dark Mode)
+### Lifestyle Mode — One-Handed Quick Food Log & Barcode Scanner (Dark Mode)
 
-![Walkies one-handed quick food log in dark mode](img/food_log.png)
+![Walkies one-handed quick food log and barcode scanner in dark mode](img/food_log.png)
 
-*Designed for fast, one-handed logging while walking or running: 1-tap favourite tiles log immediately with an `Undo` toast, a merged input handles both custom entries and hybrid nutrition lookup (prior foods, staples, Open Food Facts), and GPS/time chips keep entry minimal while carbs, macros, and notes stay tucked under **More details** for retrospective editing.*
+*Designed for fast, one-handed logging while walking or running: 1-tap favourite tiles log immediately with an `Undo` toast, a merged input handles both custom entries and hybrid nutrition lookup (prior foods, staples, Open Food Facts), the **Scan** button opens a camera barcode scanner, and GPS/time chips keep entry minimal while carbs, macros, and notes stay tucked under **More details** for retrospective editing.*
+
+---
+
+### Lifestyle Mode — Food & Fueling Markers on the 24-Hour CGM Timeline
+
+![Walkies 24-hour CGM timeline with food and fueling markers](img/lifestyle_daily_food.png)
+
+*Correlates logged meals and exercise fueling (`45g`, `27g`, `48g` orange dashed markers) directly against 15-minute activity epochs, continuous glucose, and active insulin decay — with daily totals, meal context, and location right below.*
 
 ---
 
